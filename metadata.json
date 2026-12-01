@@ -1,0 +1,6 @@
+{
+  "name": "RenoParts Direct — Genuine Renault Spare Parts PWA",
+  "description": "Ultra-fast trilingual (Persian, Turkish, English) automotive spare parts e-commerce storefront and installable PWA dedicated to Renault vehicles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

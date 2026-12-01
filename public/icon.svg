@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="96" fill="#0F172A"/>
+  <!-- Renault-inspired geometric diamond emblem -->
+  <path d="M256 76L388 256L256 436L124 256L256 76Z" fill="none" stroke="#FFCC00" stroke-width="28" stroke-linejoin="miter"/>
+  <path d="M256 140L340 256L256 372L172 256L256 140Z" fill="none" stroke="#F8FAFC" stroke-width="16" stroke-linejoin="miter"/>
+</svg>
