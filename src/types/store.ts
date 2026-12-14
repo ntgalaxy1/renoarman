@@ -43,6 +43,7 @@ export type SvgDiagramType =
   | 'alternator';
 
 export interface SparePart {
+  dbId?: number;
   id: string;
   oemCode: string;
   crossRefCodes: string[];
@@ -61,6 +62,7 @@ export interface SparePart {
   origin: LocalizedText;
   imageUrl?: string;
   svgDiagramType: SvgDiagramType;
+  isActive?: boolean;
 }
 
 export interface CustomerAccount {
@@ -69,7 +71,8 @@ export interface CustomerAccount {
   mobileNumber: string;
   fullAddress: string;
   email: string;
-  password: string;
+  role?: 'customer' | 'admin';
+  password?: string;
   createdAt: string;
 }
 
@@ -86,18 +89,45 @@ export interface OrderLineItem {
   quantity: number;
 }
 
+export type AppRoute = 'storefront' | 'admin';
+
+export type DeliveryMethod = 'standard' | 'express';
+export type PaymentMethod = 'online' | 'cod' | 'bank_transfer';
+
+export type OrderStatus =
+  | 'pending'
+  | 'confirmed'
+  | 'preparing'
+  | 'processing'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled';
+
+export type SupplierStatus = 'pending' | 'reviewed' | 'approved' | 'rejected';
+
+export interface CheckoutSubmissionInput {
+  deliveryAddress: string;
+  contactMobile: string;
+  deliveryMethod: DeliveryMethod;
+  paymentMethod: PaymentMethod;
+}
+
 export interface CustomerOrder {
+  orderDbId?: number;
   orderId: string;
   customerEmail: string;
   customerName: string;
   customerMobile: string;
   deliveryAddress: string;
+  deliveryMethod?: DeliveryMethod;
+  paymentMethod?: PaymentMethod;
   items: OrderLineItem[];
   subtotalUsd: number;
   shippingUsd: number;
   totalUsd: number;
   createdAt: string;
-  status: 'confirmed' | 'preparing';
+  updatedAt?: string;
+  status: OrderStatus;
 }
 
 export interface RegistrationInput {
@@ -127,4 +157,95 @@ export interface FilterCriteria {
   category: PartCategoryId;
   inStockOnly?: boolean;
   sortBy?: SortOption;
+}
+
+export interface PaginatedCatalogQuery extends FilterCriteria {
+  lang: Language;
+  page: number;
+  limit: number;
+}
+
+export interface CatalogPageResult {
+  items: SparePart[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  hasMore: boolean;
+  hasPrev?: boolean;
+  fromCache: boolean;
+  fetchedAt: number;
+}
+
+export interface CatalogCacheEntry {
+  key: string;
+  version: number;
+  cachedAt: number;
+  expiresAt: number;
+  payload: Omit<CatalogPageResult, 'fromCache'>;
+}
+
+export interface SupplierApplicationInput {
+  companyName: string;
+  contactPerson: string;
+  mobileNumber: string;
+  email: string;
+  city: string;
+  partCategories: string[];
+  notes?: string;
+}
+
+export interface SupplierInquiryRecord extends SupplierApplicationInput {
+  dbId?: number;
+  id: string;
+  referenceCode: string;
+  submittedAt: string;
+  updatedAt?: string;
+  status: SupplierStatus;
+}
+
+export interface SupplierValidationResult {
+  valid: boolean;
+  errors: Partial<Record<keyof SupplierApplicationInput, string>>;
+}
+
+export interface AdminPagination {
+  totalItems: number;
+  totalPages: number;
+  currentPage: number;
+  perPage: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
+}
+
+export interface AdminPartValidationInput {
+  nameFa: string;
+  nameTr: string;
+  nameEn: string;
+  oemCode: string;
+  category: string;
+  compatibleModels: string[];
+  priceUsd: number;
+  priceToman?: number;
+  stockCount: number;
+  imageUrl?: string;
+}
+
+export interface AdminPartValidationResult {
+  valid: boolean;
+  errors: Partial<
+    Record<
+      | 'nameFa'
+      | 'nameTr'
+      | 'nameEn'
+      | 'oemCode'
+      | 'category'
+      | 'compatibleModels'
+      | 'priceUsd'
+      | 'priceToman'
+      | 'stockCount'
+      | 'imageUrl',
+      string
+    >
+  >;
 }

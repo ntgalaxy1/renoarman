@@ -1,131 +1,427 @@
--- RenoParts Direct — Renault OEM Spare Parts MySQL / MariaDB Schema
--- Ready for import into cPanel phpMyAdmin (MySQL 8.0+ / MariaDB 10.5+)
+-- ============================================================================
+-- RENOARMAN (رنوآرمان) — Trilingual Renault Spare Parts E-Commerce Schema
+-- Engine: MySQL 8.0+ / MariaDB 10.6+ (InnoDB / utf8mb4_unicode_ci)
+-- Target Environment: Shared / VPS cPanel Hosting + PHP 8+ PDO
+-- ============================================================================
 
-SET NAMES utf8mb4;
-SET FOREIGN_KEY_CHECKS = 0;
+CREATE DATABASE IF NOT EXISTS renoarman_db
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `users` (
-  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
-  `full_name` VARCHAR(160) NOT NULL,
-  `mobile` VARCHAR(32) NOT NULL,
-  `full_address` TEXT NOT NULL,
-  `email` VARCHAR(190) NOT NULL,
-  `password_hash` VARCHAR(255) NOT NULL,
-  `reset_token` VARCHAR(255) DEFAULT NULL,
-  `reset_expires_at` DATETIME DEFAULT NULL,
-  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uniq_users_email` (`email`),
-  KEY `idx_users_mobile` (`mobile`)
+USE renoarman_db;
+
+-- ----------------------------------------------------------------------------
+-- 1. Customers & Admin Accounts Table
+--    Email serves as the unique login username. Passwords are stored strictly
+--    as password_hash(..., PASSWORD_DEFAULT) digests and never returned in APIs.
+--    Admin access requires role = 'admin' or listing email in server ADMIN_EMAILS.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS users (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  full_name VARCHAR(120) NOT NULL,
+  mobile VARCHAR(32) NOT NULL,
+  full_address TEXT NOT NULL,
+  email VARCHAR(191) NOT NULL,
+  password_hash VARCHAR(255) NOT NULL,
+  role ENUM('customer','admin') NOT NULL DEFAULT 'customer',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uniq_users_email (email),
+  KEY idx_users_mobile (mobile),
+  KEY idx_users_role (role)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `parts` (
-  `id` VARCHAR(64) NOT NULL,
-  `oem_code` VARCHAR(32) NOT NULL,
-  `cross_ref_codes` VARCHAR(255) NOT NULL DEFAULT '',
-  `renault_model` VARCHAR(190) NOT NULL COMMENT 'Comma-separated model IDs: megane,clio,duster,symbol,talisman,kadjar',
-  `engine_codes` VARCHAR(190) NOT NULL DEFAULT '',
-  `category` ENUM('engine','brakes','suspension','filters','ignition','transmission') NOT NULL,
-  `name_fa` VARCHAR(255) NOT NULL,
-  `name_tr` VARCHAR(255) NOT NULL,
-  `name_en` VARCHAR(255) NOT NULL,
-  `desc_fa` TEXT NOT NULL,
-  `desc_tr` TEXT NOT NULL,
-  `desc_en` TEXT NOT NULL,
-  `origin_fa` VARCHAR(160) NOT NULL,
-  `origin_tr` VARCHAR(160) NOT NULL,
-  `origin_en` VARCHAR(160) NOT NULL,
-  `specs_json` JSON NOT NULL,
-  `price` DECIMAL(10,2) NOT NULL,
-  `stock` INT UNSIGNED NOT NULL DEFAULT 0,
-  `image_webp` VARCHAR(255) DEFAULT NULL,
-  `svg_type` VARCHAR(32) NOT NULL DEFAULT 'timing',
-  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uniq_parts_oem_code` (`oem_code`),
-  KEY `idx_parts_category` (`category`),
-  KEY `idx_parts_stock` (`stock`)
+-- ----------------------------------------------------------------------------
+-- 2. Password Reset Tokens Table (Time-Limited, Single-Use SHA-256 Digests)
+--    Stores only the SHA-256 hash of a random_bytes(32) token; raw token is
+--    never persisted in MySQL.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS password_resets (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id BIGINT UNSIGNED NOT NULL,
+  email VARCHAR(191) NOT NULL,
+  token_hash CHAR(64) NOT NULL,
+  expires_at DATETIME NOT NULL,
+  used_at DATETIME DEFAULT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uniq_password_resets_token_hash (token_hash),
+  KEY idx_password_resets_email_expires (email, expires_at),
+  KEY idx_password_resets_user_used (user_id, used_at),
+  CONSTRAINT fk_password_resets_user
+    FOREIGN KEY (user_id) REFERENCES users (id)
+    ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `orders` (
-  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
-  `order_code` VARCHAR(32) NOT NULL,
-  `user_id` INT UNSIGNED NOT NULL,
-  `customer_email` VARCHAR(190) NOT NULL,
-  `customer_name` VARCHAR(160) NOT NULL,
-  `customer_mobile` VARCHAR(32) NOT NULL,
-  `delivery_address` TEXT NOT NULL,
-  `subtotal` DECIMAL(10,2) NOT NULL,
-  `shipping` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-  `total` DECIMAL(10,2) NOT NULL,
-  `status` ENUM('confirmed','preparing','shipped') NOT NULL DEFAULT 'confirmed',
-  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uniq_orders_code` (`order_code`),
-  KEY `idx_orders_user_id` (`user_id`),
-  CONSTRAINT `fk_orders_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+-- ----------------------------------------------------------------------------
+-- 3. Renault Genuine & OEM Spare Parts Catalog (Trilingual: fa / tr / en)
+--    AUTO_INCREMENT integer primary key `id` for Admin CRUD endpoints plus
+--    canonical `slug` for stable storefront links and `is_active` for safe
+--    soft-deactivation when referenced by historical order_items.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS parts (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  slug VARCHAR(64) NOT NULL,
+  oem_code VARCHAR(64) NOT NULL,
+  cross_ref_codes VARCHAR(255) NOT NULL DEFAULT '',
+  category ENUM('engine','brakes','suspension','filters','ignition','transmission','body') NOT NULL,
+  renault_model VARCHAR(191) NOT NULL COMMENT 'Comma-separated canonical Renault model slugs (12 supported models)',
+  engine_codes VARCHAR(255) NOT NULL DEFAULT '',
+  name_fa VARCHAR(220) NOT NULL,
+  name_tr VARCHAR(220) NOT NULL,
+  name_en VARCHAR(220) NOT NULL,
+  desc_fa TEXT NOT NULL,
+  desc_tr TEXT NOT NULL,
+  desc_en TEXT NOT NULL,
+  origin_fa VARCHAR(160) NOT NULL DEFAULT '',
+  origin_tr VARCHAR(160) NOT NULL DEFAULT '',
+  origin_en VARCHAR(160) NOT NULL DEFAULT '',
+  specs_json JSON NOT NULL,
+  price DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  price_toman BIGINT UNSIGNED DEFAULT NULL,
+  stock INT UNSIGNED NOT NULL DEFAULT 0,
+  featured_priority SMALLINT UNSIGNED NOT NULL DEFAULT 100,
+  image_webp VARCHAR(255) DEFAULT NULL,
+  svg_diagram_type VARCHAR(32) NOT NULL DEFAULT 'timing',
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uniq_parts_slug (slug),
+  UNIQUE KEY uniq_parts_oem_code (oem_code),
+  KEY idx_parts_active_featured (is_active, featured_priority, created_at, id),
+  KEY idx_parts_active_category (is_active, category, stock, price),
+  KEY idx_parts_renault_model (renault_model),
+  KEY idx_parts_category (category),
+  KEY idx_parts_created_id (created_at, id),
+  KEY idx_parts_stock_price_id (stock, price, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS `order_items` (
-  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
-  `order_id` INT UNSIGNED NOT NULL,
-  `part_id` VARCHAR(64) NOT NULL,
-  `oem_code` VARCHAR(32) NOT NULL,
-  `title_fa` VARCHAR(255) NOT NULL,
-  `title_tr` VARCHAR(255) NOT NULL,
-  `title_en` VARCHAR(255) NOT NULL,
-  `unit_price` DECIMAL(10,2) NOT NULL,
-  `quantity` INT UNSIGNED NOT NULL,
-  PRIMARY KEY (`id`),
-  KEY `idx_order_items_order_id` (`order_id`),
-  CONSTRAINT `fk_order_items_order` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`) ON DELETE CASCADE
+-- ----------------------------------------------------------------------------
+-- 4. Customer Orders Table (Atomic Server-Calculated Totals & Full Workflow)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS orders (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  order_code VARCHAR(32) NOT NULL,
+  user_id BIGINT UNSIGNED NOT NULL,
+  customer_email VARCHAR(191) NOT NULL,
+  customer_name VARCHAR(120) NOT NULL,
+  customer_mobile VARCHAR(32) NOT NULL,
+  delivery_address TEXT NOT NULL,
+  delivery_method ENUM('standard','express') NOT NULL DEFAULT 'standard',
+  payment_method ENUM('online','cod','bank_transfer') NOT NULL DEFAULT 'online',
+  subtotal DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  shipping DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  total DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  status ENUM('pending','confirmed','preparing','processing','shipped','delivered','cancelled') NOT NULL DEFAULT 'confirmed',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uniq_orders_code (order_code),
+  KEY idx_orders_user_created (user_id, created_at),
+  KEY idx_orders_status_created (status, created_at),
+  CONSTRAINT fk_orders_user
+    FOREIGN KEY (user_id) REFERENCES users (id)
+    ON DELETE RESTRICT ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Seed Core Renault OEM Spare Parts
-INSERT INTO `parts` (
-  `id`, `oem_code`, `cross_ref_codes`, `renault_model`, `engine_codes`, `category`,
-  `name_fa`, `name_tr`, `name_en`,
-  `desc_fa`, `desc_tr`, `desc_en`,
-  `origin_fa`, `origin_tr`, `origin_en`,
-  `specs_json`, `price`, `stock`, `image_webp`, `svg_type`
+-- ----------------------------------------------------------------------------
+-- 5. Order Line Items Table
+--    Links to `parts.id` (ON DELETE RESTRICT) so referenced parts cannot be
+--    hard-deleted and break order history; admin delete soft-deactivates them.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS order_items (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  order_id BIGINT UNSIGNED NOT NULL,
+  part_db_id BIGINT UNSIGNED DEFAULT NULL,
+  part_id VARCHAR(64) NOT NULL,
+  oem_code VARCHAR(64) NOT NULL,
+  title_fa VARCHAR(220) NOT NULL,
+  title_tr VARCHAR(220) NOT NULL,
+  title_en VARCHAR(220) NOT NULL,
+  unit_price DECIMAL(10,2) NOT NULL,
+  line_total DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  quantity INT UNSIGNED NOT NULL DEFAULT 1,
+  PRIMARY KEY (id),
+  KEY idx_order_items_order (order_id),
+  KEY idx_order_items_part_db (part_db_id),
+  KEY idx_order_items_part (part_id),
+  CONSTRAINT fk_order_items_order
+    FOREIGN KEY (order_id) REFERENCES orders (id)
+    ON DELETE CASCADE ON UPDATE CASCADE,
+  CONSTRAINT fk_order_items_part_db
+    FOREIGN KEY (part_db_id) REFERENCES parts (id)
+    ON DELETE RESTRICT ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 6. Supplier Partnership Applications Table
+--    Stores B2B Renault spare parts supplier applications reviewed in /admin.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS supplier_applications (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  reference_code VARCHAR(32) NOT NULL,
+  company_name VARCHAR(160) NOT NULL,
+  contact_person VARCHAR(120) NOT NULL,
+  mobile VARCHAR(32) NOT NULL,
+  email VARCHAR(191) NOT NULL,
+  city VARCHAR(100) NOT NULL,
+  part_categories VARCHAR(255) NOT NULL COMMENT 'Comma-separated canonical part category slugs',
+  notes TEXT NOT NULL,
+  status ENUM('pending','reviewed','approved','rejected') NOT NULL DEFAULT 'pending',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uniq_supplier_reference (reference_code),
+  KEY idx_supplier_status_created (status, created_at, id),
+  KEY idx_supplier_created_id (created_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 7. Seed Catalog (9 Active RENOARMAN Spare Parts Across All 12 Renault Models)
+--    Models: l90, sandero, megane, stepway, talisman, duster,
+--            koleos, symbol, fluence, safrane, scala, captur
+--    Idempotent upsert keyed on unique slug / oem_code.
+-- ----------------------------------------------------------------------------
+INSERT INTO parts (
+  slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
+  name_fa, name_tr, name_en,
+  desc_fa, desc_tr, desc_en,
+  origin_fa, origin_tr, origin_en,
+  specs_json, price, price_toman, stock, featured_priority, image_webp, svg_diagram_type, is_active
 ) VALUES
 (
-  'ren-130c17529r', '130C17529R', '7701477023,130C13191R,CT1126WP1', 'megane,duster,symbol', 'K4M 1.6 16V,F4R 2.0 16V', 'engine',
+  'ren-8200568671',
+  '8200568671',
+  '7700875000,2244800Q0A,224018760R',
+  'ignition',
+  'megane,l90,sandero,stepway,symbol,duster,fluence,scala',
+  'K4M 1.6 16V,F4R 2.0 16V,M4R 2.0 16V',
+  'شمع رنو مگان',
+  'Renault Megane Orijinal İridyum Ateşleme Bujisi',
+  'Genuine Renault Megane Laser Iridium Spark Plug',
+  'شمع ایریدیوم سوزنی و کوئل جرقه‌زنی دقیق فابریک موتور K4M و F4R رنو مگان، ال ۹۰، ساندرو، استپوی و سیمبل با کاهش مصرف سوخت و شتاب‌گیری عالی.',
+  'Yüksek ısıya dayanıklı kalem ateşleme bobini uyumlu, yakıt tasarrufu sağlayan orijinal lazer iridyum Renault Megane ateşleme bujisi.',
+  'High-output laser iridium spark plug engineered for Renault Megane, L90, Sandero, Stepway, and Symbol engines with optimal cold-start ignition.',
+  'اصلی فرانسه (Renault / NGK OEM)',
+  'Orijinal Fransa (Mais / NGK)',
+  'Made in France (Renault / NGK OEM)',
+  '[{"label":{"fa":"فاصله دهانه شمع","tr":"Buji Tırnak Aralığı","en":"Spark Plug Electrode Gap"},"value":"0.9 mm Iridium-Platinum"},{"label":{"fa":"ولتاژ و مقاومت","tr":"Çıkış Voltajı","en":"Dielectric Rating"},"value":"34,000 V Peak / 5 kΩ Resistor"},{"label":{"fa":"کد فنی رنو","tr":"Buji OEM Kodu","en":"Renault OEM Code"},"value":"224018760R / 8200568671"}]',
+  24.00, 850000, 38, 190, '/assets/renault/prod_megane_sparkplug.webp', 'ignition', 1
+),
+(
+  'ren-963010191r',
+  '963010191R',
+  '963020183R,7701477251,963650005R',
+  'body',
+  'megane,fluence,scala,symbol,safrane',
+  'K4M 1.6 16V,F4R 2.0 16V,M4R 2.0 16V',
+  'آینه بغل مگان',
+  'Renault Megane Elektrikli Isıtmalı Yan Ayna Komple',
+  'Renault Megane Heated Power Side Wing Mirror Assembly',
+  'آینه بغل کامل برقی رنو مگان، فلوئنس و اسکالا با گرم‌کن شیشه ضدبخار، سنسور دمای محیط و پایه تاشو مقاوم فابریک کارخانه.',
+  'Elektrikli ayarlanabilir, buğu önleyici rezistanslı cam ve dış sıcaklık sensörlü orijinal Renault Megane komple yan ayna.',
+  'Complete electric side mirror assembly for Renault Megane, Fluence, and Scala featuring heated wide-angle glass and ambient temperature sensor.',
+  'اصلی فرانسه / ترکیه (Renault Mais)',
+  'Orijinal Mais Üretimi',
+  'Renault Mais OEM Genuine',
+  '[{"label":{"fa":"مکانیزم تنظیم","tr":"Ayar Mekanizması","en":"Adjustment Type"},"value":"Electric Motor + Heated Glass"},{"label":{"fa":"سوکت اتصال","tr":"Soket Yapısı","en":"Connector Pinout"},"value":"7-Pin OEM Waterproof Plug"},{"label":{"fa":"نوع شیشه آینه","tr":"Ayna Camı Tipi","en":"Mirror Lens"},"value":"Aspherical Anti-Glare Chrome"}]',
+  68.00, 2900000, 16, 180, '/assets/renault/prod_megane_mirror.webp', 'alternator', 1
+),
+(
+  'ren-152089599r',
+  '152089599R',
+  '8200768913,165467674R,164004350R',
+  'filters',
+  'sandero,stepway,l90,symbol,megane,duster,captur,koleos',
+  'K4M 1.6 16V,H4M 1.6 SCe,H5Ft 1.2 TCe,2TR 2.5L',
+  'فیلتر روغن ساندرو',
+  'Renault Sandero / Stepway Orijinal Çekvalfli Yağ Filtresi',
+  'Genuine Renault Sandero & Stepway Spin-On Oil Filter',
+  'فیلتر روغن سوپاپ‌دار اصلی رنو ساندرو، استپوی، ال ۹۰، سیمبل و مگان با کاغذ سلولزی نانو و راندمان تصفیه ۹۹.۶ درصد ساخت Purflux فرانسه.',
+  'Çekvalfli orijinal Purflux / Mais yağ filtresi; Sandero, Stepway, Symbol, L90 ve Duster motorlar için %99.6 filtrasyon.',
+  'Anti-drainback genuine Purflux spin-on oil filter for Renault Sandero, Stepway, L90, Symbol, and Megane with 99.6% micron efficiency.',
+  'اصلی فرانسه (Purflux / Renault OEM)',
+  'Fransa Orijinal (Purflux / Mais)',
+  'Made in France (Purflux OEM)',
+  '[{"label":{"fa":"رزوه فیلتر روغن","tr":"Yağ Filtresi Diş Ölçüsü","en":"Oil Filter Thread"},"value":"M20 x 1.5 (1.3 Bar Bypass)"},{"label":{"fa":"دقت فیلتراسیون","tr":"Filtrasyon Hassasiyeti","en":"Filtration Efficiency"},"value":"99.6% @ 15 Microns"},{"label":{"fa":"کد فنی اصلی رنو","tr":"Orijinal OEM Kodu","en":"Genuine OEM Code"},"value":"152089599R / 8200768913"}]',
+  46.00, 470000, 64, 170, '/assets/renault/prod_sandero_filter.webp', 'filters', 1
+),
+(
+  'ren-402060010r',
+  '402060010R',
+  '410607115R,402064151R,DF4381S',
+  'brakes',
+  'l90,sandero,stepway,symbol,megane,talisman,koleos,safrane',
+  'K4M 1.6 16V,M5Mt 1.6 TCe,2TR 2.5L,2ZV 2.5 V6',
+  'دیسک ترمز ال ۹۰',
+  'Renault L90 / Symbol Ön Havalandırmalı Fren Diski',
+  'Ventilated Front Brake Rotor Disc (Renault L90 & Sandero)',
+  'دیسک ترمز جلو خنک‌شونده آلیاژ کربن بالا ضد تاب‌برداشتن و ضد سوت مخصوص رنو ال ۹۰، ساندرو، استپوی، سیمبل و مگان.',
+  'Yüksek karbonlu çift katmanlı, ısınmaya ve eğilmeye dayanıklı orijinal Renault ön havalandırmalı fren diski.',
+  'High-carbon bi-metallic ventilated front brake rotor disc engineered for zero thermal warping and smooth braking.',
+  'اصلی فرانسه (Renault Genuine)',
+  'Avrupa OEM (Mais / Brembo Spec)',
+  'EU OEM Spec (France / Spain)',
+  '[{"label":{"fa":"قطر و ضخامت دیسک","tr":"Disk Çapı ve Kalınlık","en":"Rotor Diameter / Thickness"},"value":"280–296 mm / 24.0 mm Ventilated"},{"label":{"fa":"آلیاژ و پوشش","tr":"Alaşım ve Kaplama","en":"Metallurgy & Coating"},"value":"GG15HC High-Carbon Anti-Rust"},{"label":{"fa":"شماره فنی رنو","tr":"Renault OEM Kodu","en":"Renault OEM Ref"},"value":"402060010R / 7701207829"}]',
+  164.00, 2800000, 24, 160, '/assets/renault/prod_l90_disc.webp', 'brakes', 1
+),
+(
+  'ren-543020058r',
+  '543020058R',
+  '543024726R,8200811407,KYB-338738',
+  'suspension',
+  'l90,sandero,stepway,duster,symbol,koleos,captur',
+  'K4M 1.6 16V,F4R 2.0 16V,2TR 2.5L,H5Ft 1.2 TCe',
+  'کمک فنر جلو ال ۹۰',
+  'Renault L90 / Stepway & Duster Gazlı Ön Amortisör',
+  'Front Gas-Pressurized Shock Absorber Strut (L90 & Duster)',
+  'کمک‌فنر جلو گازی-روغنی فشار قوی اصلی تندر ۹۰ (ال ۹۰)، ساندرو، استپوی، داستر و کپچر با میله کروم سخت‌شده برای جذب کامل ضربات جاده.',
+  'Ağır yol koşullarına dayanıklı gazlı ön amortisör; L90, Sandero, Stepway ve Duster modelleri için orijinal konfor.',
+  'Heavy-duty nitrogen gas-charged twin-tube front shock absorber strut with hard-chrome piston rod for superior ride comfort.',
+  'اصلی فرانسه / رومانی (Renault OEM)',
+  'Orijinal Mais / Monroe OEM',
+  'Renault OEM Genuine',
+  '[{"label":{"fa":"نوع عملکرد کمک","tr":"Amortisör Tipi","en":"Damping System"},"value":"Twin-Tube Gas Pressurized"},{"label":{"fa":"قطر میله پیستون","tr":"Piston Mili Çapı","en":"Piston Rod Diameter"},"value":"22.0 mm Hard-Chrome"},{"label":{"fa":"محور نصب","tr":"Montaj Konumu","en":"Axle Position"},"value":"Front Left / Right Symmetric"}]',
+  129.00, 3200000, 19, 150, '/assets/renault/prod_l90_shock.webp', 'suspension', 1
+),
+(
+  'ren-260109807r',
+  '260109807R',
+  '260605636R,7701063218,VALEO-043821',
+  'body',
+  'megane,talisman,fluence,safrane,scala,koleos,captur',
+  'K4M 1.6 16V,F4R 2.0 16V,M5Mt 1.6 TCe,M4R 2.0',
+  'چراغ جلو رنو مگان',
+  'Renault Megane Mercekli Komple Ön Far Lambası',
+  'Renault Megane Projector Headlamp Assembly (OEM Valeo)',
+  'چراغ جلو کامل لنزدار (عدسی‌دار) فابریک رنو مگان، تالیسمان، فلوئنس و سفران با طلق پلی‌کربنات ضد زردشدگی و موتور تنظیم ارتفاع نور برقی.',
+  'UV korumalı sararmayan polikarbonat camlı, elektrikli yükseklik ayar motorlu orijinal Valeo Renault Megane ön far.',
+  'Genuine Valeo optical projector headlight assembly for Renault Megane, Talisman, and Fluence with UV-coated polycarbonate lens.',
+  'اصلی فرانسه (Valeo Original)',
+  'Fransa Orijinal (Valeo / Mais)',
+  'Made in France (Valeo OEM)',
+  '[{"label":{"fa":"سیستم اپتیکال","tr":"Optik Sistem","en":"Optical Assembly"},"value":"Ellipsoidal Projector + LED DRL"},{"label":{"fa":"موتور تنظیم نور","tr":"Seviye Motoru","en":"Beam Leveling"},"value":"Integrated Electric Actuator"},{"label":{"fa":"پوشش طلق","tr":"Cam Kaplaması","en":"Lens Coating"},"value":"Anti-UV Scratch-Resistant Hardcoat"}]',
+  112.00, 4500000, 14, 140, '/assets/renault/prod_megane_headlight.webp', 'alternator', 1
+),
+(
+  'ren-130c17529r',
+  '130C17529R',
+  '7701477023,130C13191R,CT1126WP1',
+  'engine',
+  'l90,sandero,stepway,megane,duster,symbol,fluence,scala',
+  'K4M 1.6 16V,F4R 2.0 16V',
   'کیت کامل تسمه تایم و واترپمپ اصلی رنو',
   'Orijinal Renault Triger Kayışı ve Devirdaim Pompası Seti',
   'Genuine Renault OEM Timing Belt & Water Pump Kit',
-  'شامل تسمه تایم ۱۳۲ دندانه تفلون، هرزگردهای فولادی، واترپمپ واشر فلزی و پیچ‌های فابریک موتور K4M.',
-  '132 dişli güçlendirilmiş triger kayışı, çelik gergi rulmanları, metal contalı su pompası ve K4M motor bağlantı cıvataları.',
-  'Includes 132-tooth reinforced PTFE timing belt, steel tensioner pulleys, metal-gasket water pump, and K4M mounting bolts.',
-  'اصلی فرانسه (Renault Genuine Parts)', 'Fransa Üretimi (Mais Orijinal)', 'Made in France (Renault Genuine)',
-  '[{"label":{"fa":"تعداد دندانه و عرض","tr":"Diş Sayısı / Genişlik","en":"Teeth / Belt Width"},"value":"132 Teeth / 27.0 mm"}]',
-  138.00, 24, '/src/assets/images/part_timing_belt_kit_1796014133172.jpg', 'timing'
+  'شامل تسمه تایم ۱۳۲ دندانه تفلون، هرزگردهای فولادی و واترپمپ اصلی موتور K4M برای ال ۹۰، ساندرو، استپوی، مگان، داستر و سیمبل.',
+  '132 dişli güçlendirilmiş triger kayışı, çelik gergi rulmanları ve K4M motor uyumlu orijinal su pompası seti.',
+  'Includes 132-tooth reinforced PTFE timing belt, steel tensioner pulleys, and metal-gasket water pump for K4M engines.',
+  'اصلی فرانسه (Renault Genuine Parts)',
+  'Fransa Üretimi (Mais Orijinal)',
+  'Made in France (Renault Genuine)',
+  '[{"label":{"fa":"تعداد دندانه و عرض","tr":"Diş Sayısı / Genişlik","en":"Teeth / Belt Width"},"value":"132 Teeth / 27.0 mm"},{"label":{"fa":"بازه تعویض استاندارد","tr":"Önerilen Değişim Aralığı","en":"Service Interval"},"value":"60,000 km / 4 Years"},{"label":{"fa":"کد فنی جایگزین","tr":"Alternatif OEM Kodu","en":"Cross-Reference OEM"},"value":"7701477023"}]',
+  138.00, 3850000, 24, 130, '/assets/renault/prod_timing_belt.webp', 'timing', 1
 ),
 (
-  'ren-402060010r', '402060010R', '410607115R,402064151R,DF4381S', 'megane,talisman,kadjar', 'H5Mt 1.6 TCe,H5Ht 1.3 TCe,K9K 1.5 dCi', 'brakes',
-  'ست دیسک ترمز جلو خنک‌شونده و لنت سرامیکی رنو',
-  'Renault Ön Havalandırmalı Fren Diski ve Seramik Balata Takımı',
-  'Ventilated Front Brake Rotor Discs & Ceramic Pad Set',
-  'دیسک ترمز کربن بالا ۲۹۶ میلی‌متری ضد تاب‌برداشتن به همراه دست کامل لنت ترمز جلو بدون آزبست و بدون سوت.',
-  '296 mm yüksek karbonlu çift katmanlı ön fren diskleri ve toz/ses yapmayan seramik ön fren balata seti.',
-  'High-carbon 296mm bi-metallic ventilated front brake rotors paired with low-dust, zero-squeal ceramic brake pads.',
-  'اصلی اروپا (Renault Eurorepar)', 'Avrupa OEM (Mais / Brembo Spec)', 'EU OEM Spec (France / Spain)',
-  '[{"label":{"fa":"قطر و ضخامت دیسک","tr":"Disk Çapı ve Kalınlık","en":"Rotor Diameter / Thickness"},"value":"296 mm / 26.0 mm (5-Bolt)"}]',
-  164.00, 18, '/src/assets/images/part_front_brake_disc_pads_1796014134423.jpg', 'brakes'
+  'ren-302057505r',
+  '302057505R',
+  '7701479062,306206219R,622316233',
+  'transmission',
+  'talisman,captur,megane,koleos,fluence,safrane,scala',
+  'DC4 6DCT250 EDC,DW5 7DCT300 EDC,FK0 X-Tronic',
+  'کیت کلاچ دوبل و گیربکس اتوماتیک EDC رنو',
+  'Renault EDC Otomatik Şanzıman Çift Kavrama ve Rulman Seti',
+  'EDC Dual-Clutch Pack & Transmission Actuator Kit',
+  'مجموعه کلاچ خشک دوبل ۶ و ۷ سرعته اتوماتیک به همراه دوشاخه و بلبرینگ هیدرولیکی گیربکس تالیسمان، کپچر، مگان، فلوئنس و کولئوس.',
+  'EDC 6 ve 7 ileri çift kavramalı şanzımanlar için komple kavrama tamburu, çatallar ve hidrolik rulman takımı.',
+  'Complete dry dual-clutch drum assembly with engagement forks and concentric actuator bearings for Renault EDC gearboxes.',
+  'اصلی آلمان / فرانسه (LuK / Renault OEM)',
+  'Almanya Üretimi (LuK / Mais Orijinal)',
+  'Made in Germany (LuK / Renault OEM)',
+  '[{"label":{"fa":"سازگاری گیربکس","tr":"Uyumlu Şanzıman Tipi","en":"Transmission Code"},"value":"Renault EDC DC4 / DW5"},{"label":{"fa":"قطر صفحه کلاچ","tr":"Kavrama Çapı","en":"Clutch Disc Diameter"},"value":"215 mm / Dual Friction"},{"label":{"fa":"تجهیزات همراه","tr":"Set İçeriği","en":"Kit Contents"},"value":"Clutch Drum + Fork A/B + Bearings"}]',
+  495.00, 18900000, 9, 120, '/assets/renault/prod_edc_clutch.webp', 'clutch', 1
 ),
 (
-  'ren-543020058r', '543020058R', '543024726R,8200811407,KYB-338738', 'duster,kadjar,megane', 'F4R 2.0 16V,H4M 1.6 SCe,H5Ht 1.3 TCe', 'suspension',
-  'کمک‌فنر و فنر لول کامل جلو گازی-روغنی رنو',
-  'Renault Ön Amortisör, Helezon Yay ve Üst Takoz Komple Seti',
-  'Front MacPherson Suspension Strut & Coil Spring Assembly',
-  'مجموعه کامل کمک‌فنر گازی فشار قوی، فنر لول کوره دیده، توپی سرکمک و گردگیر مقاوم در برابر جاده‌های ناهموار.',
-  'Ağır yol koşullarına dayanıklı gazlı ön amortisör, ısıl işlemli helezon yay, amortisör bilyası ve körük takımı.',
-  'Complete nitrogen-charged twin-tube MacPherson strut assembly with powder-coated coil spring and top bearing mount.',
-  'اصلی ترکیه / فرانسه (Renault Mais)', 'Orijinal Mais / Bursa Fabrika', 'Renault OEM (Bursa / Douai Plant)',
-  '[{"label":{"fa":"نوع عملکرد کمک","tr":"Amortisör Tipi","en":"Damping System"},"value":"Twin-Tube Gas Pressurized"}]',
-  129.00, 15, '/src/assets/images/part_suspension_shock_absorber_1796014134359.jpg', 'suspension'
+  'ren-214100063r',
+  '214100063R',
+  '8200735039,214104318R,NRF-53814',
+  'filters',
+  'l90,sandero,stepway,duster,symbol,talisman,koleos,fluence,safrane,scala,captur',
+  'K4M 1.6 16V,F4R 2.0 16V,M5Mt 1.6 TCe,2TR 2.5L',
+  'پنل کنترل تهویه و رادیاتور کولر اصلی رنو',
+  'Renault Dijital Klima Kontrol Paneli ve Soğutma Radyatörü',
+  'Renault Digital Climate Control A/C Module & Condenser',
+  'مجموعه پنل دیجیتال سیستم تهویه مطبوع و رادیاتور خنک‌کننده آلومینیومی فابریک رنو با عملکرد فوق‌العاده در مناطق گرمسیر برای کلیه خودروهای رنو.',
+  'Sıcak iklim koşulları için güçlendirilmiş dijital klima kontrol ünitesi ve yüksek verimli alüminyum soğutma peteği.',
+  'OEM digital automatic climate control unit and high-efficiency brazed aluminum A/C cooling condenser for Renault vehicles.',
+  'اصلی فرانسه / ترکیه (Valeo OEM)',
+  'Bursa Valeo / Mais Orijinal Üretim',
+  'Made in France / Turkey (Valeo OEM)',
+  '[{"label":{"fa":"استاندارد گاز مبرد","tr":"Soğutucu Gaz Tipi","en":"Refrigerant Spec"},"value":"R134a / R1234yf Dual-Spec"},{"label":{"fa":"فشار تست هیدرولیک","tr":"Test Basıncı","en":"Pressure Tested"},"value":"2.5 Bar Leak-Verified"},{"label":{"fa":"ساختار شبکه","tr":"Malzeme Yapısı","en":"Material Construction"},"value":"3003 Aluminum + Digital LIN-Bus"}]',
+  98.00, 3450000, 22, 110, '/assets/renault/prod_ac_radiator.webp', 'radiator', 1
 )
-ON DUPLICATE KEY UPDATE `stock` = VALUES(`stock`), `price` = VALUES(`price`);
+ON DUPLICATE KEY UPDATE
+  cross_ref_codes = VALUES(cross_ref_codes),
+  category = VALUES(category),
+  renault_model = VALUES(renault_model),
+  engine_codes = VALUES(engine_codes),
+  name_fa = VALUES(name_fa),
+  name_tr = VALUES(name_tr),
+  name_en = VALUES(name_en),
+  desc_fa = VALUES(desc_fa),
+  desc_tr = VALUES(desc_tr),
+  desc_en = VALUES(desc_en),
+  origin_fa = VALUES(origin_fa),
+  origin_tr = VALUES(origin_tr),
+  origin_en = VALUES(origin_en),
+  specs_json = VALUES(specs_json),
+  price = VALUES(price),
+  price_toman = VALUES(price_toman),
+  stock = VALUES(stock),
+  featured_priority = VALUES(featured_priority),
+  image_webp = VALUES(image_webp),
+  svg_diagram_type = VALUES(svg_diagram_type),
+  is_active = VALUES(is_active);
 
-SET FOREIGN_KEY_CHECKS = 1;
+-- ----------------------------------------------------------------------------
+-- 8. Seed Initial Supplier Application (Idempotent)
+-- ----------------------------------------------------------------------------
+INSERT INTO supplier_applications (
+  reference_code, company_name, contact_person, mobile, email, city, part_categories, notes, status
+) VALUES (
+  'SUP-734120',
+  'بازرگانی قطعات اصلی پارس رنو',
+  'حسین رضایی',
+  '09123344556',
+  'import@renohadaf.com',
+  'تهران',
+  'engine,brakes,suspension',
+  'واردکننده مستقیم قطعات اصلی رنو مگان، تالیسمان و کولئوس از فرانسه',
+  'pending'
+)
+ON DUPLICATE KEY UPDATE
+  company_name = VALUES(company_name),
+  contact_person = VALUES(contact_person),
+  mobile = VALUES(mobile),
+  email = VALUES(email),
+  city = VALUES(city),
+  part_categories = VALUES(part_categories),
+  notes = VALUES(notes);
+
+-- ----------------------------------------------------------------------------
+-- 9. Upgrade Migration Reference (Run only on pre-existing v1/v2 databases)
+-- ----------------------------------------------------------------------------
+-- ALTER TABLE users
+--   ADD COLUMN role ENUM('customer','admin') NOT NULL DEFAULT 'customer' AFTER password_hash,
+--   ADD KEY idx_users_role (role);
+--
+-- ALTER TABLE orders
+--   MODIFY COLUMN status ENUM('pending','confirmed','preparing','processing','shipped','delivered','cancelled') NOT NULL DEFAULT 'confirmed';
+--
+-- ALTER TABLE parts
+--   ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1 AFTER svg_diagram_type;
+--
+-- -- Promote an existing registered user to admin:
+-- UPDATE users SET role = 'admin' WHERE email = 'admin@renoarman.com';

@@ -1,354 +1,343 @@
 @import "tailwindcss";
 
-@layer base {
-  :root {
-    --font-sans: 'Plus Jakarta Sans', 'Vazirmatn', system-ui, -apple-system, sans-serif;
-    --font-mono: 'IBM Plex Mono', monospace;
-  }
-
-  /* 1. Root & Box-Model Containment Rules */
-  *,
-  *::before,
-  *::after {
-    box-sizing: border-box;
-  }
-
-  html,
-  body {
-    width: 100%;
-    max-width: 100%;
-    overflow-x: clip;
-    margin: 0;
-    padding: 0;
-    font-family: var(--font-sans);
-    background-color: #F4F6F9;
-    color: #0F172A;
-    -webkit-text-size-adjust: 100%;
-  }
-
-  #root {
-    width: 100%;
-    max-width: 100%;
-    min-height: 100dvh;
-    overflow-x: clip;
-    padding-top: env(safe-area-inset-top, 0px);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
-    padding-left: env(safe-area-inset-left, 0px);
-    padding-right: env(safe-area-inset-right, 0px);
-  }
-
-  html[dir="rtl"] body {
-    font-family: 'Vazirmatn', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-  }
-
-  /* 2. Fluid Grids, Flex Items & Component Shrink Rules */
-  .grid > *,
-  .flex > *,
-  .inline-flex > * {
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  /* 3. Media, Text & Table Overflow Prevention */
-  img,
-  svg,
-  video,
-  canvas {
-    max-width: 100%;
-    height: auto;
-  }
-
-  input,
-  select,
-  textarea,
-  button {
-    max-width: 100%;
-    box-sizing: border-box;
-  }
-
-  p,
-  h1,
-  h2,
-  h3,
-  h4,
-  h5,
-  h6,
-  span,
-  a,
-  dt,
-  dd,
-  li,
-  td,
-  th {
-    overflow-wrap: anywhere;
-    word-break: break-word;
-  }
-
-  .font-mono,
-  .tabular-nums {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-  }
+@theme {
+  --font-sans: 'Vazirmatn', 'Montserrat', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Montserrat', 'Vazirmatn', monospace;
+  --color-renault-yellow: #F7C300;
+  --color-renault-amber: #C98A00;
+  --color-renault-dark: #0D0D0D;
+  --color-renault-silver: #B8B8B8;
 }
 
-/* ==========================================================================
-   Tactile 3D Automotive Button, Category Dock & Card System
-   ========================================================================== */
-
-.btn-3d-amber {
-  background: linear-gradient(180deg, #FFE45C 0%, #FFCC00 52%, #EAB308 100%);
-  color: #0B0E14;
-  border: 1px solid #F59E0B;
-  box-shadow:
-    inset 0 1.5px 0 rgba(255, 255, 255, 0.8),
-    0 4px 0 #B45309,
-    0 8px 18px -2px rgba(255, 204, 0, 0.42);
-  transform: translateY(0);
-  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 140ms ease;
+:root {
+  --font-heading: 'Vazirmatn', 'Montserrat', system-ui, -apple-system, sans-serif;
+  --font-body: 'Vazirmatn', 'Montserrat', system-ui, -apple-system, sans-serif;
+  --font-latin: 'Montserrat', 'Vazirmatn', system-ui, -apple-system, sans-serif;
 }
 
-.btn-3d-amber:hover:not(:disabled) {
-  filter: brightness(1.05);
-  transform: translateY(-1.5px);
-  box-shadow:
-    inset 0 1.5px 0 rgba(255, 255, 255, 0.9),
-    0 5.5px 0 #B45309,
-    0 12px 22px -2px rgba(255, 204, 0, 0.55);
+/* ============================================================================
+   1. RENOARMAN / رنوآرمان BRAND SYSTEM & OVERFLOW GUARDRAILS (320px+ RTL/LTR)
+   Palette:
+   - Deep Matte Black Background: #0D0D0D
+   - Renault Gold-Yellow Primary: #F7C300
+   - Metallic Amber Shadow:       #C98A00
+   - Crisp Pure White:            #FFFFFF
+   - Neutral Silver Gray:         #B8B8B8
+   Typography:
+   - Vazirmatn for Persian text
+   - Montserrat for Latin brand text, model codes, and numbers
+   ============================================================================ */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
-.btn-3d-amber:active:not(:disabled) {
-  transform: translateY(3px);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.4),
-    0 1px 0 #B45309,
-    0 3px 6px rgba(234, 179, 8, 0.25);
-}
-
-.btn-3d-dark {
-  background: linear-gradient(180deg, #252B37 0%, #11151C 100%);
-  color: #F8FAFC;
-  border: 1px solid #384152;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 4px 0 #05070A,
-    0 8px 14px -2px rgba(2, 6, 23, 0.5);
-  transform: translateY(0);
-  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1), border-color 140ms ease;
-}
-
-.btn-3d-dark:hover:not(:disabled) {
-  border-color: #FFCC00;
-  color: #FFCC00;
-  transform: translateY(-1px);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 204, 0, 0.28),
-    0 5px 0 #05070A,
-    0 10px 18px -2px rgba(2, 6, 23, 0.6);
-}
-
-.btn-3d-dark:active:not(:disabled) {
-  transform: translateY(3px);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 1px 0 #05070A,
-    0 2px 4px rgba(2, 6, 23, 0.3);
-}
-
-.btn-3d-outline-gold {
-  background: linear-gradient(180deg, rgba(30, 34, 43, 0.92) 0%, rgba(14, 17, 22, 0.98) 100%);
-  color: #F8FAFC;
-  border: 1px solid rgba(255, 204, 0, 0.55);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 215, 0, 0.25),
-    0 3px 0 #78350F,
-    0 6px 14px rgba(0, 0, 0, 0.55);
-  transform: translateY(0);
-  transition: all 140ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.btn-3d-outline-gold:hover:not(:disabled) {
-  border-color: #FFCC00;
-  color: #FFCC00;
-  transform: translateY(-1px);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 215, 0, 0.4),
-    0 4px 0 #B45309,
-    0 8px 18px rgba(255, 204, 0, 0.25);
-}
-
-.btn-3d-outline-gold:active:not(:disabled) {
-  transform: translateY(2px);
-  box-shadow:
-    0 1px 0 #78350F;
-}
-
-.btn-3d-light {
-  background: linear-gradient(180deg, #FFFFFF 0%, #F1F5F9 100%);
-  color: #1E293B;
-  border: 1px solid #CBD5E1;
-  box-shadow:
-    inset 0 1px 0 #FFFFFF,
-    0 3px 0 #94A3B8,
-    0 5px 10px -2px rgba(15, 23, 42, 0.08);
-  transform: translateY(0);
-  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1), border-color 140ms ease;
-}
-
-.btn-3d-light:hover:not(:disabled) {
-  border-color: #64748B;
-  color: #0F172A;
-  transform: translateY(-1px);
-  box-shadow:
-    inset 0 1px 0 #FFFFFF,
-    0 4px 0 #64748B,
-    0 8px 14px -2px rgba(15, 23, 42, 0.14);
-}
-
-.btn-3d-light:active:not(:disabled) {
-  transform: translateY(2px);
-  box-shadow:
-    inset 0 1px 0 #F8FAFC,
-    0 1px 0 #64748B,
-    0 2px 4px rgba(15, 23, 42, 0.08);
-}
-
-.btn-3d-emerald {
-  background: linear-gradient(180deg, #10B981 0%, #059669 100%);
+html,
+body {
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow-x: clip;
+  background-color: #0D0D0D;
   color: #FFFFFF;
-  border: 1px solid #047857;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.35),
-    0 4px 0 #065F46,
-    0 8px 14px -2px rgba(5, 150, 105, 0.35);
-  transform: translateY(0);
-  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  font-family: var(--font-body), var(--font-sans);
+  -webkit-text-size-adjust: 100%;
+  text-rendering: optimizeLegibility;
 }
 
-/* 3D Metallic Category Dock Bar (matches user reference mockup) */
-.category-dock-3d {
-  background: linear-gradient(180deg, #1E2128 0%, #101216 55%, #090A0D 100%);
-  border: 1.5px solid #353B47;
-  box-shadow:
-    inset 0 1.5px 0 rgba(255, 255, 255, 0.18),
-    inset 0 -2px 6px rgba(0, 0, 0, 0.8),
-    0 8px 0 #07080A,
-    0 20px 38px -6px rgba(0, 0, 0, 0.55);
+#root {
+  width: 100%;
+  max-width: 100%;
+  min-height: 100dvh;
+  overflow-x: clip;
+  display: flex;
+  flex-direction: column;
+  background-color: #0D0D0D;
+  color: #FFFFFF;
 }
 
-/* Unselected 3D Obsidian Category Tile */
-.cat-tile-3d-dark {
-  background: radial-gradient(circle at 50% 38%, #2A303C 0%, #14171E 65%, #0C0E12 100%);
-  color: #F8FAFC;
-  border: 1.5px solid #363C49;
-  box-shadow:
-    inset 0 1.5px 1px rgba(255, 255, 255, 0.2),
-    inset 0 -3px 6px rgba(0, 0, 0, 0.75),
-    0 5px 0 #050608,
-    0 10px 18px rgba(0, 0, 0, 0.6);
-  transform: translateY(0);
-  transition: all 160ms cubic-bezier(0.16, 1, 0.3, 1);
+/* Apply Vazirmatn for Persian headings & body, Montserrat for Latin/numbers */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--font-heading), var(--font-sans);
 }
 
-.cat-tile-3d-dark:hover {
-  border-color: #FFCC00;
-  transform: translateY(-2.5px);
-  box-shadow:
-    inset 0 1.5px 2px rgba(255, 204, 0, 0.35),
-    0 7px 0 #050608,
-    0 14px 24px rgba(255, 204, 0, 0.18);
+body,
+p,
+span,
+div,
+li,
+label,
+input,
+textarea,
+select,
+button {
+  font-family: var(--font-body), var(--font-sans);
 }
 
-.cat-tile-3d-dark:active {
-  transform: translateY(3px);
-  box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.1),
-    0 2px 0 #050608,
-    0 4px 8px rgba(0, 0, 0, 0.5);
+.font-latin,
+.font-mono,
+[dir="ltr"] {
+  font-family: 'Montserrat', 'Vazirmatn', sans-serif;
+  font-variant-numeric: tabular-nums;
 }
 
-/* Active 3D Glossy Gold Category Tile ("همه دسته‌ها" active look) */
-.cat-tile-3d-gold {
-  background: radial-gradient(circle at 50% 30%, #FFF08A 0%, #FFD000 55%, #E09F00 100%);
-  color: #0B0E14;
-  border: 1.5px solid #FFF3A1;
+/* Prevent flex and grid children from blowing out container width on 320px viewports */
+div,
+section,
+article,
+header,
+footer,
+main,
+nav,
+aside,
+form {
+  min-width: 0;
+}
+
+/* Long OEM codes, emails, URLs, and addresses wrap safely */
+p,
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+span,
+a,
+td,
+th,
+dd,
+dt {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Responsive Media Containment */
+img,
+svg,
+video,
+canvas {
+  max-width: 100%;
+  height: auto;
+}
+
+/* ============================================================================
+   2. RENOARMAN GOLD (#F7C300) & METALLIC AMBER SHADOW (#C98A00) SURFACES
+   ============================================================================ */
+
+/* Primary Renault Gold-Yellow CTA Button (#F7C300 + #C98A00 metallic amber shadow) */
+.btn-3d-amber {
+  background: linear-gradient(180deg, #FFE047 0%, #F7C300 55%, #E5B200 100%);
+  color: #0D0D0D;
+  border: 1px solid #FFE566;
   box-shadow:
-    inset 0 2px 2px rgba(255, 255, 255, 0.9),
-    inset 0 -3px 6px rgba(180, 83, 9, 0.4),
-    0 5px 0 #9A4406,
-    0 12px 26px rgba(255, 204, 0, 0.48);
+    0 3px 0 #C98A00,
+    0 6px 14px -2px rgba(201, 138, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, filter 0.14s ease;
+}
+.btn-3d-amber:hover {
+  filter: brightness(1.05);
   transform: translateY(-1px);
-  transition: all 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow:
+    0 4px 0 #C98A00,
+    0 10px 18px -3px rgba(201, 138, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+.btn-3d-amber:active {
+  transform: translateY(2px);
+  box-shadow:
+    0 1px 0 #C98A00,
+    0 2px 5px rgba(201, 138, 0, 0.35),
+    inset 0 1px 2px rgba(0, 0, 0, 0.2);
 }
 
+/* Dark Matte Metallic Button (#161616 on #0D0D0D) */
+.btn-3d-dark {
+  background: linear-gradient(180deg, #222222 0%, #151515 65%, #0D0D0D 100%);
+  color: #FFFFFF;
+  border: 1px solid rgba(184, 184, 184, 0.24);
+  box-shadow:
+    0 3px 0 #050505,
+    0 6px 12px -2px rgba(0, 0, 0, 0.7),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+.btn-3d-dark:hover {
+  border-color: rgba(247, 195, 0, 0.65);
+  transform: translateY(-1px);
+  box-shadow:
+    0 4px 0 #050505,
+    0 8px 16px -3px rgba(0, 0, 0, 0.8),
+    inset 0 1px 0 rgba(247, 195, 0, 0.25);
+}
+.btn-3d-dark:active {
+  transform: translateY(2px);
+  box-shadow:
+    0 1px 0 #050505,
+    0 2px 4px rgba(0, 0, 0, 0.5);
+}
+
+/* Outlined Gold Action Pill Button */
+.btn-3d-outline-gold {
+  background: linear-gradient(180deg, rgba(26, 26, 26, 0.95) 0%, rgba(13, 13, 13, 0.98) 100%);
+  color: #F7C300;
+  border: 1.5px solid #F7C300;
+  box-shadow:
+    0 3px 0 #C98A00,
+    0 6px 14px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(247, 195, 0, 0.2);
+  transition: all 0.15s ease;
+}
+.btn-3d-outline-gold:hover {
+  background: linear-gradient(180deg, #FFE047 0%, #F7C300 100%);
+  color: #0D0D0D;
+  transform: translateY(-1px);
+  box-shadow:
+    0 4px 0 #C98A00,
+    0 8px 18px rgba(247, 195, 0, 0.35);
+}
+.btn-3d-outline-gold:active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #C98A00;
+}
+
+/* Secondary Silver/Charcoal Tactile Button */
+.btn-3d-light {
+  background: linear-gradient(180deg, #242424 0%, #181818 100%);
+  color: #B8B8B8;
+  border: 1px solid rgba(184, 184, 184, 0.22);
+  box-shadow:
+    0 3px 0 #070707,
+    0 4px 8px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.btn-3d-light:hover {
+  color: #F7C300;
+  border-color: rgba(247, 195, 0, 0.55);
+  transform: translateY(-1px);
+}
+.btn-3d-light:active {
+  transform: translateY(2px);
+}
+
+/* Confirmed / Added Button */
+.btn-3d-emerald {
+  background: linear-gradient(180deg, #34D399 0%, #10B981 55%, #059669 100%);
+  color: #FFFFFF;
+  border: 1px solid #6EE7B7;
+  box-shadow:
+    0 3px 0 #065F46,
+    0 6px 12px -2px rgba(16, 185, 129, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+/* Category Dock Container */
+.category-dock-3d {
+  background: linear-gradient(180deg, #171717 0%, #111111 50%, #0D0D0D 100%);
+  border: 1px solid rgba(184, 184, 184, 0.18);
+  box-shadow:
+    0 18px 36px -8px rgba(0, 0, 0, 0.85),
+    0 4px 12px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Individual Dark Category / Model Tile */
+.cat-tile-3d-dark {
+  background: linear-gradient(180deg, #1F1F1F 0%, #151515 65%, #101010 100%);
+  border: 1px solid rgba(184, 184, 184, 0.18);
+  box-shadow:
+    0 5px 0 #060606,
+    0 10px 18px -4px rgba(0, 0, 0, 0.8),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+.cat-tile-3d-dark:hover {
+  transform: translateY(-2px);
+  border-color: rgba(247, 195, 0, 0.65);
+  box-shadow:
+    0 7px 0 #060606,
+    0 14px 24px -4px rgba(0, 0, 0, 0.9),
+    0 0 14px rgba(247, 195, 0, 0.18),
+    inset 0 1px 0 rgba(247, 195, 0, 0.25);
+}
+.cat-tile-3d-dark:active {
+  transform: translateY(2px);
+  box-shadow: 0 2px 0 #060606;
+}
+
+/* Active Gold Category / Model Tile (#F7C300 + #C98A00 shadow) */
+.cat-tile-3d-gold {
+  background: linear-gradient(180deg, #FFE152 0%, #F7C300 60%, #E0AE00 100%);
+  border: 1px solid #FFF08A;
+  color: #0D0D0D;
+  box-shadow:
+    0 5px 0 #C98A00,
+    0 12px 22px -4px rgba(201, 138, 0, 0.5),
+    inset 0 2px 1px rgba(255, 255, 255, 0.75);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
 .cat-tile-3d-gold:hover {
-  filter: brightness(1.04);
-  transform: translateY(-3px);
-  box-shadow:
-    inset 0 2px 3px rgba(255, 255, 255, 0.95),
-    0 7px 0 #9A4406,
-    0 16px 30px rgba(255, 204, 0, 0.6);
-}
-
-.cat-tile-3d-gold:active {
-  transform: translateY(3px);
-  box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.5),
-    0 2px 0 #9A4406,
-    0 6px 12px rgba(255, 204, 0, 0.35);
-}
-
-/* White 3D Studio Product Card */
-.card-3d {
-  background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%);
-  border: 1px solid #DCE3EC;
-  box-shadow:
-    inset 0 1px 0 #FFFFFF,
-    0 5px 0 #CBD5E1,
-    0 12px 24px -6px rgba(15, 23, 42, 0.1);
-  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms ease;
-}
-
-.card-3d:hover {
-  border-color: #EAB308;
-  transform: translateY(-3px);
-  box-shadow:
-    inset 0 1px 0 #FFFFFF,
-    0 7px 0 #EAB308,
-    0 18px 30px -6px rgba(15, 23, 42, 0.16);
-}
-
-/* Bottom 3D Dark Metallic Assurance Cards */
-.assurance-card-3d {
-  background: linear-gradient(135deg, #1E222B 0%, #0E1015 60%, #08090C 100%);
-  border: 1px solid rgba(255, 204, 0, 0.38);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 5px 0 #040507,
-    0 14px 28px rgba(0, 0, 0, 0.65);
-  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms ease, box-shadow 180ms ease;
-}
-
-.assurance-card-3d:hover {
-  border-color: #FFCC00;
   transform: translateY(-2px);
   box-shadow:
-    inset 0 1px 0 rgba(255, 204, 0, 0.3),
-    0 7px 0 #040507,
-    0 18px 34px rgba(255, 204, 0, 0.16);
+    0 7px 0 #C98A00,
+    0 16px 26px -4px rgba(201, 138, 0, 0.6),
+    inset 0 2px 1px rgba(255, 255, 255, 0.85);
 }
 
+/* Product Card on #0D0D0D Deep Matte Black Theme */
+.card-3d {
+  background: linear-gradient(180deg, #181818 0%, #121212 100%);
+  border: 1px solid rgba(184, 184, 184, 0.18);
+  color: #FFFFFF;
+  box-shadow:
+    0 5px 0 #070707,
+    0 12px 24px -6px rgba(0, 0, 0, 0.75),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+.card-3d:hover {
+  transform: translateY(-2px);
+  border-color: rgba(247, 195, 0, 0.75);
+  box-shadow:
+    0 7px 0 #C98A00,
+    0 18px 30px -8px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 rgba(247, 195, 0, 0.2);
+}
+
+/* Dark Metallic Assurance Feature Banner Card */
+.assurance-card-3d {
+  background: linear-gradient(135deg, #1A1A1A 0%, #121212 55%, #0D0D0D 100%);
+  border: 1px solid rgba(247, 195, 0, 0.32);
+  box-shadow:
+    0 6px 0 #050505,
+    0 16px 32px -8px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 rgba(247, 195, 0, 0.2);
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.assurance-card-3d:hover {
+  transform: translateY(-2px);
+  border-color: rgba(247, 195, 0, 0.75);
+  box-shadow:
+    0 8px 0 #C98A00,
+    0 20px 36px -6px rgba(0, 0, 0, 0.9),
+    0 0 20px rgba(247, 195, 0, 0.15);
+}
+
+/* Dynamic Viewport Modal & Drawer Safe Areas */
 .dvh-modal-overlay {
   min-height: 100dvh;
   max-height: 100dvh;
-  padding-top: max(1rem, env(safe-area-inset-top, 0px));
-  padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
-  padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
-  padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
-}
-
-.dvh-drawer-panel {
-  height: 100dvh;
-  max-height: 100dvh;
-  padding-top: env(safe-area-inset-top, 0px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding: max(0.75rem, env(safe-area-inset-top))
+           max(0.75rem, env(safe-area-inset-right))
+           max(0.75rem, env(safe-area-inset-bottom))
+           max(0.75rem, env(safe-area-inset-left));
 }

@@ -1,0 +1,67 @@
+// =============================================================================
+// Renohadaf / RENOARMAN — Android Release Signing & Store Build Configuration
+// Apply inside android/app/build.gradle (Capacitor or Bubblewrap TWA project).
+// Reads signing credentials strictly from gitignored android/keystore.properties
+// or CI environment variables — never hardcode keystore passwords in source.
+// =============================================================================
+
+def keystorePropsFile = rootProject.file("keystore.properties")
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+
+def releaseStoreFile = System.getenv("ANDROID_KEYSTORE_PATH") ?: keystoreProps.getProperty("storeFile")
+def releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: keystoreProps.getProperty("storePassword")
+def releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias")
+def releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword")
+
+android {
+    namespace "com.renohadaf.store"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.renohadaf.store"
+        minSdk 23
+        targetSdk 35
+        // Increment versionCode on EVERY Cafe Bazaar & Google Play release (10.0.1 -> 100001)
+        versionCode 100001
+        versionName "10.0.1"
+        resValue "string", "app_name", "Renohadaf | رنو هدف"
+    }
+
+    signingConfigs {
+        release {
+            if (releaseStoreFile) {
+                storeFile file(releaseStoreFile)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled true
+            shrinkResources true
+            debuggable false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    // Store product flavors (optional if maintaining distinct store metadata)
+    flavorDimensions += ["store"]
+    productFlavors {
+        googlePlay {
+            dimension "store"
+        }
+        cafeBazaar {
+            dimension "store"
+        }
+    }
+}

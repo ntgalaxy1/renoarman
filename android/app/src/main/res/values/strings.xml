@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Renohadaf | رنو هدف</string>
+    <string name="title_activity_main">Renohadaf | رنو هدف</string>
+    <string name="package_name">com.renohadaf.store</string>
+    <string name="custom_url_scheme">com.renohadaf.store</string>
+</resources>

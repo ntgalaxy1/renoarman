@@ -1,0 +1,53 @@
+{
+  "packageId": "com.renohadaf.store",
+  "host": "renohadaf.ir",
+  "name": "Renohadaf | رنو هدف — فروشگاه قطعات رنو",
+  "launcherName": "رنو هدف",
+  "display": "standalone",
+  "themeColor": "#0D0D0D",
+  "themeColorDark": "#0D0D0D",
+  "navigationColor": "#0D0D0D",
+  "navigationColorDark": "#0D0D0D",
+  "navigationDividerColor": "#1C1C1C",
+  "navigationDividerColorDark": "#1C1C1C",
+  "backgroundColor": "#0D0D0D",
+  "enableNotifications": false,
+  "startUrl": "/",
+  "iconUrl": "https://renohadaf.ir/pwa-512x512.png",
+  "maskableIconUrl": "https://renohadaf.ir/pwa-maskable-512x512.png",
+  "monochromeIconUrl": "https://renohadaf.ir/pwa-192x192.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./android-release/upload-keystore.jks",
+    "alias": "renohadaf-release"
+  },
+  "appVersionName": "10.0.1",
+  "appVersionCode": 100001,
+  "shortcuts": [
+    {
+      "name": "قطعات ۱۲ مدل رنو",
+      "shortName": "۱۲ مدل رنو",
+      "url": "/#models-filter-bar",
+      "chosenIconUrl": "https://renohadaf.ir/pwa-192x192.png"
+    },
+    {
+      "name": "کاتالوگ قطعات",
+      "shortName": "کاتالوگ",
+      "url": "/#catalog-section",
+      "chosenIconUrl": "https://renohadaf.ir/pwa-192x192.png"
+    }
+  ],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://renohadaf.ir/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {},
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://renohadaf.ir/",
+  "minSdkVersion": 23,
+  "orientation": "portrait"
+}

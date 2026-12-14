@@ -19,8 +19,11 @@ import {
 import { UIStrings } from '../data/translations';
 import {
   formatPriceByLanguage,
+  validateForgotPasswordInput,
+  validateLoginInput,
   validateProfileUpdateInput,
   validateRegistrationInput,
+  validateResetPasswordInput,
 } from '../utils/storeLogic';
 import { ApiAuthResponse, ApiMessageResponse } from '../services/apiService';
 
@@ -99,6 +102,7 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
   const [profileErrors, setProfileErrors] = useState<
     Partial<Record<keyof RegistrationInput, string>>
   >({});
+  const [profileFormError, setProfileFormError] = useState('');
   const [profileSavedToast, setProfileSavedToast] = useState(false);
 
   useEffect(() => {
@@ -142,9 +146,15 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
+    const normalizedEmail = loginEmail.trim().toLowerCase();
+    const validation = validateLoginInput(normalizedEmail, loginPassword, lang);
+    if (!validation.valid) {
+      setLoginError(validation.error || '');
+      return;
+    }
     setIsBusy(true);
     try {
-      const res = await onLogin(loginEmail.trim().toLowerCase(), loginPassword);
+      const res = await onLogin(normalizedEmail, loginPassword);
       if (!res.ok && res.error) {
         setLoginError(res.error);
       }
@@ -156,9 +166,15 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
   const handleSendRecoveryCode = async () => {
     setForgotError('');
     setForgotSuccess('');
+    const normalizedEmail = forgotEmail.trim().toLowerCase();
+    const validation = validateForgotPasswordInput(normalizedEmail, lang);
+    if (!validation.valid) {
+      setForgotError(validation.error || '');
+      return;
+    }
     setIsBusy(true);
     try {
-      const res = await onForgotPasswordRequest(forgotEmail.trim().toLowerCase());
+      const res = await onForgotPasswordRequest(normalizedEmail);
       if (!res.ok && res.error) {
         setForgotError(res.error);
         return;
@@ -176,19 +192,28 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
     e.preventDefault();
     setForgotError('');
     setForgotSuccess('');
+    const normalizedEmail = forgotEmail.trim().toLowerCase();
+    const cleanToken = resetToken.trim();
+    const validation = validateResetPasswordInput(
+      normalizedEmail,
+      cleanToken,
+      forgotNewPassword,
+      lang
+    );
+    if (!validation.valid) {
+      setForgotError(validation.error || '');
+      return;
+    }
     setIsBusy(true);
     try {
-      const res = await onResetPassword(
-        forgotEmail.trim().toLowerCase(),
-        resetToken.trim() || 'RNP842',
-        forgotNewPassword
-      );
+      const res = await onResetPassword(normalizedEmail, cleanToken, forgotNewPassword);
       if (!res.ok && res.error) {
         setForgotError(res.error);
         return;
       }
       setForgotSuccess(res.message || t.resetSuccessMsg);
-      setLoginEmail(forgotEmail.trim().toLowerCase());
+      setLoginEmail(normalizedEmail);
+      setResetToken('');
       setForgotNewPassword('');
     } finally {
       setIsBusy(false);
@@ -198,6 +223,7 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
   const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setProfileSavedToast(false);
+    setProfileFormError('');
     const validation = validateProfileUpdateInput(profileForm, lang);
     if (!validation.valid) {
       setProfileErrors(validation.errors);
@@ -210,6 +236,9 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
       if (res.ok) {
         setProfileSavedToast(true);
         setTimeout(() => setProfileSavedToast(false), 3000);
+      } else {
+        if (res.fieldErrors) setProfileErrors(res.fieldErrors);
+        if (res.error) setProfileFormError(res.error);
       }
     } finally {
       setIsBusy(false);
@@ -368,6 +397,12 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
                   <p className="mt-1 text-xs text-red-600">{profileErrors.fullAddress}</p>
                 )}
               </div>
+
+              {profileFormError && (
+                <div className="rounded-md bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700 break-words">
+                  {profileFormError}
+                </div>
+              )}
 
               {profileSavedToast && (
                 <div className="flex items-center gap-2 rounded-md bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
@@ -791,10 +826,17 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
                       id="forgot-reset-token"
                       type="text"
                       dir="ltr"
-                      placeholder="RNP842"
+                      required
+                      placeholder={
+                        lang === 'fa'
+                          ? 'توکن بازیابی ایمیل'
+                          : lang === 'tr'
+                          ? 'E-posta sıfırlama kodu'
+                          : 'Paste email reset token'
+                      }
                       value={resetToken}
                       onChange={(e) => setResetToken(e.target.value)}
-                      className="w-full rounded-md border border-slate-300 px-3.5 py-2 text-sm font-mono uppercase text-slate-900 focus:border-[#0F172A] focus:outline-none"
+                      className="w-full rounded-md border border-slate-300 px-3.5 py-2 text-sm font-mono text-slate-900 focus:border-[#0F172A] focus:outline-none"
                     />
                   </div>
 

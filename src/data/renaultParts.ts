@@ -9,7 +9,7 @@ export interface RenaultModelDefinition {
   engineSummary: string;
 }
 
-export const HERO_IMAGE_URL = '/assets/aistudio/image_7825ce3b.png';
+export const HERO_IMAGE_URL = '/assets/aistudio/hero_renohadaf.webp';
 
 export const RENAULT_MODELS: RenaultModelDefinition[] = [
   {

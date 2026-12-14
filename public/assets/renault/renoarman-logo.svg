@@ -1,0 +1,215 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 168" width="680" height="168" fill="none">
+  <defs>
+    <linearGradient id="raGoldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFE169" />
+      <stop offset="45%" stop-color="#F7C300" />
+      <stop offset="100%" stop-color="#C98A00" />
+    </linearGradient>
+    <linearGradient id="raAmberShadow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F7C300" />
+      <stop offset="100%" stop-color="#C98A00" />
+    </linearGradient>
+    <linearGradient id="raWhiteMetal" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="75%" stop-color="#F2F2F2" />
+      <stop offset="100%" stop-color="#B8B8B8" />
+    </linearGradient>
+    <filter id="raBevelShadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="2.5" stdDeviation="1.2" flood-color="#C98A00" flood-opacity="0.75" />
+    </filter>
+    <filter id="raDarkShadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="2" stdDeviation="1.5" flood-color="#000000" flood-opacity="0.85" />
+    </filter>
+  </defs>
+
+  <!-- =======================================================================
+       LEFT / TOP LOCKUP: LATIN "RENOARMAN"
+       - "R E N" in crisp pure white (#FFFFFF) with metallic depth
+       - "O" as a gold mechanical 10-tooth gear (#F7C300 & #C98A00)
+       - "A" with an engineered open-end wrench cutout inside its silhouette
+       - "R M A N" in Renault gold-yellow (#F7C300) with #C98A00 shadow
+       ======================================================================= -->
+  <g transform="translate(16, 12)" filter="url(#raDarkShadow)">
+    <!-- R -->
+    <path d="M8 68V14H31C41.5 14 48 19.5 48 29C48 36.2 43.8 41.4 36.5 43.3L49.5 68H36.8L25.4 45H19.5V68H8ZM19.5 35.5H29.8C34.2 35.5 36.5 33.1 36.5 29.2C36.5 25.3 34.2 23.2 29.8 23.2H19.5V35.5Z" fill="#FFFFFF" />
+    <!-- E -->
+    <path d="M58 68V14H94V23.2H69.5V36.2H91V45.2H69.5V58.8H95V68H58Z" fill="#FFFFFF" />
+    <!-- N -->
+    <path d="M105 68V14H116L139 48.5V14H150V68H139L116 33.5V68H105Z" fill="#FFFFFF" />
+
+    <!-- MECHANICAL GEAR "O" (Center at x=188, y=41) -->
+    <g transform="translate(188, 41)">
+      <!-- Metallic Amber 3D Extrusion Base -->
+      <g transform="translate(0, 2.5)" fill="#C98A00">
+        <circle r="23" />
+        <rect x="-4" y="-29" width="8" height="9" rx="1.5" />
+        <rect x="-4" y="20" width="8" height="9" rx="1.5" />
+        <rect x="-29" y="-4" width="9" height="8" rx="1.5" />
+        <rect x="20" y="-4" width="9" height="8" rx="1.5" />
+        <rect x="-4" y="-29" width="8" height="9" rx="1.5" transform="rotate(45)" />
+        <rect x="-4" y="20" width="8" height="9" rx="1.5" transform="rotate(45)" />
+        <rect x="-4" y="-29" width="8" height="9" rx="1.5" transform="rotate(-45)" />
+        <rect x="-4" y="20" width="8" height="9" rx="1.5" transform="rotate(-45)" />
+      </g>
+      <!-- Gold Primary Gear Teeth & Ring -->
+      <g fill="url(#raGoldGrad)">
+        <rect x="-4" y="-29" width="8" height="9" rx="1.5" />
+        <rect x="-4" y="20" width="8" height="9" rx="1.5" />
+        <rect x="-29" y="-4" width="9" height="8" rx="1.5" />
+        <rect x="20" y="-4" width="9" height="8" rx="1.5" />
+        <rect x="-4" y="-29" width="8" height="9" rx="1.5" transform="rotate(45)" />
+        <rect x="-4" y="20" width="8" height="9" rx="1.5" transform="rotate(45)" />
+        <rect x="-4" y="-29" width="8" height="9" rx="1.5" transform="rotate(-45)" />
+        <rect x="-4" y="20" width="8" height="9" rx="1.5" transform="rotate(-45)" />
+        <circle r="22.5" />
+      </g>
+      <!-- Inner Machined Rim & Dark Matte Hub Cutout -->
+      <circle r="15.5" fill="#0D0D0D" stroke="#C98A00" stroke-width="2" />
+      <circle r="11" fill="none" stroke="#F7C300" stroke-width="2.5" stroke-dasharray="6 4" />
+      <circle r="5.5" fill="#F7C300" />
+      <circle r="2.2" fill="#0D0D0D" />
+    </g>
+
+    <!-- FIRST "A" OF ARMAN WITH WRENCH CUTOUT INSIDE "A" (x=222..276) -->
+    <g transform="translate(222, 0)">
+      <!-- Amber 3D Shadow -->
+      <path d="M27 16.5L4 70.5H16.5L21 59.5H37L41.5 70.5H54L31 16.5H27Z" fill="#C98A00" />
+      <!-- Gold A Outer Frame -->
+      <path d="M26 14L3 68H15.8L20.2 57H37.8L42.2 68H55L32 14H26Z" fill="url(#raGoldGrad)" />
+      <!-- Wrench Cutout Inside "A": Open-end spanner head at apex + vertical shaft cutout -->
+      <path d="M29 24.5C24.8 24.5 21.5 27.7 21.5 31.8C21.5 34.6 23.1 37.1 25.5 38.3V49.5H32.5V38.3C34.9 37.1 36.5 34.6 36.5 31.8C36.5 27.7 33.2 24.5 29 24.5Z" fill="#0D0D0D" />
+      <!-- Wrench Jaw Opening at top of the cutout -->
+      <path d="M26.2 23.5H31.8V30.2L29 32.2L26.2 30.2V23.5Z" fill="url(#raGoldGrad)" />
+    </g>
+
+    <!-- R -->
+    <g transform="translate(282, 0)">
+      <path d="M4 70.5V16.5H27C37.5 16.5 44 22 44 31.5C44 38.7 39.8 43.9 32.5 45.8L45.5 70.5H32.8L21.4 47.5H15.5V70.5H4Z" fill="#C98A00" />
+      <path d="M4 68V14H27C37.5 14 44 19.5 44 29C44 36.2 39.8 41.4 32.5 43.3L45.5 68H32.8L21.4 45H15.5V68H4ZM15.5 35.5H25.8C30.2 35.5 32.5 33.1 32.5 29.2C32.5 25.3 30.2 23.2 25.8 23.2H15.5V35.5Z" fill="url(#raGoldGrad)" />
+    </g>
+
+    <!-- M -->
+    <g transform="translate(334, 0)">
+      <path d="M4 70.5V16.5H16.5L31 46.5L45.5 16.5H58V70.5H47V35.5L34.5 60.5H27.5L15 35.5V70.5H4Z" fill="#C98A00" />
+      <path d="M4 68V14H16.5L31 44L45.5 14H58V68H47V33L34.5 58H27.5L15 33V68H4Z" fill="url(#raGoldGrad)" />
+    </g>
+
+    <!-- SECOND "A" -->
+    <g transform="translate(398, 0)">
+      <path d="M25 16.5L3 70.5H15L19.5 58.5H36.5L41 70.5H53L31 16.5H25Z" fill="#C98A00" />
+      <path d="M25 14L3 68H15L19.5 56H36.5L41 68H53L31 14H25ZM23 46.5L28 31.5L33 46.5H23Z" fill="url(#raGoldGrad)" />
+    </g>
+
+    <!-- N -->
+    <g transform="translate(456, 0)">
+      <path d="M4 70.5V16.5H15L38 51V16.5H49V70.5H38L15 36V70.5H4Z" fill="#C98A00" />
+      <path d="M4 68V14H15L38 48.5V14H49V68H38L15 33.5V68H4Z" fill="url(#raGoldGrad)" />
+    </g>
+  </g>
+
+  <!-- =======================================================================
+       PERSIAN LOCKUP: "رنوآرمان" WITH BALL-BEARING LOOP & SPEED TAIL IN "و"
+       ======================================================================= -->
+  <g transform="translate(525, 10)" filter="url(#raDarkShadow)">
+    <!-- Persian Wordmark "رنوآرمان" with custom mechanical ball-bearing "و" -->
+    <!-- Speed tail sweeping left from the ball-bearing "و" -->
+    <path d="M84 58C64 64 38 66 6 64C28 60 54 55 76 48Z" fill="url(#raGoldGrad)" />
+    <path d="M80 63C58 68 32 70 12 68.5" stroke="#C98A00" stroke-width="2" stroke-linecap="round" />
+
+    <!-- Ball-bearing loop in Persian "و" (centered at x=88, y=38) -->
+    <g transform="translate(88, 38)">
+      <circle r="15.5" fill="#0D0D0D" stroke="url(#raGoldGrad)" stroke-width="3.5" />
+      <circle r="8.5" fill="#0D0D0D" stroke="#C98A00" stroke-width="2" />
+      <!-- 6 Precision Metallic Bearing Spheres inside the loop of "و" -->
+      <circle cx="0" cy="-12" r="2.1" fill="#FFFFFF" />
+      <circle cx="10.4" cy="-6" r="2.1" fill="#F7C300" />
+      <circle cx="10.4" cy="6" r="2.1" fill="#FFFFFF" />
+      <circle cx="0" cy="12" r="2.1" fill="#F7C300" />
+      <circle cx="-10.4" cy="6" r="2.1" fill="#FFFFFF" />
+      <circle cx="-10.4" cy="-6" r="2.1" fill="#F7C300" />
+      <circle r="4" fill="url(#raGoldGrad)" />
+    </g>
+  </g>
+
+  <!-- Primary Persian Brand Title "رنوآرمان" with metallic gold "رنو" & precision ball-bearing "و" -->
+  <g transform="translate(0, 92)">
+    <defs>
+      <radialGradient id="raBallGrad" cx="35%" cy="32%" r="68%">
+        <stop offset="0%" stop-color="#FFF9D6" />
+        <stop offset="45%" stop-color="#F7C300" />
+        <stop offset="100%" stop-color="#8F5D00" />
+      </radialGradient>
+    </defs>
+
+    <!-- Right Persian segment "رنـ" in metallic gold -->
+    <text
+      x="404"
+      y="38"
+      text-anchor="end"
+      direction="rtl"
+      font-family="Vazirmatn, sans-serif"
+      font-weight="900"
+      font-size="40"
+      fill="url(#raGoldGrad)"
+    >
+      رنـ
+    </text>
+
+    <!-- Left Persian segment "آرمان" in pure white -->
+    <text
+      x="356"
+      y="38"
+      text-anchor="start"
+      direction="rtl"
+      font-family="Vazirmatn, sans-serif"
+      font-weight="900"
+      font-size="40"
+      fill="#FFFFFF"
+    >
+      آرمان
+    </text>
+
+    <!-- Custom vector gold Persian "و" with speed-lines & 12-ball metallic bearing ring -->
+    <path
+      d="M409 31.2V38.4H394.4C392.4 44.6 386.2 48.6 376 49.4H363.8L367 43.6C375.8 42.8 382.4 40.4 384.8 35.6V31.2H409Z"
+      fill="url(#raGoldGrad)"
+    />
+    <path d="M358 41.8H369.5L367.5 43.8H360Z" fill="#F7C300" opacity="0.9" />
+    <path d="M353 45.2H368L366 47H355Z" fill="#E5AE00" opacity="0.78" />
+    <path d="M359.5 48.4H372L370.2 49.8H361.2Z" fill="#C98A00" opacity="0.7" />
+
+    <g transform="translate(384, 22)">
+      <circle r="13.5" fill="#0D0D0D" />
+      <circle r="12.5" fill="url(#raGoldGrad)" stroke="#8F5D00" stroke-width="0.6" />
+      <circle r="10.6" fill="#17120A" stroke="#8F5D00" stroke-width="0.5" />
+      <circle cx="8.65" cy="0" r="1.45" fill="url(#raBallGrad)" />
+      <circle cx="7.49" cy="4.33" r="1.45" fill="url(#raBallGrad)" />
+      <circle cx="4.33" cy="7.49" r="1.45" fill="url(#raBallGrad)" />
+      <circle cx="0" cy="8.65" r="1.45" fill="url(#raBallGrad)" />
+      <circle cx="-4.33" cy="7.49" r="1.45" fill="url(#raBallGrad)" />
+      <circle cx="-7.49" cy="4.33" r="1.45" fill="url(#raBallGrad)" />
+      <circle cx="-8.65" cy="0" r="1.45" fill="url(#raBallGrad)" />
+      <circle cx="-7.49" cy="-4.33" r="1.45" fill="url(#raBallGrad)" />
+      <circle cx="-4.33" cy="-7.49" r="1.45" fill="url(#raBallGrad)" />
+      <circle cx="0" cy="-8.65" r="1.45" fill="url(#raBallGrad)" />
+      <circle cx="4.33" cy="-7.49" r="1.45" fill="url(#raBallGrad)" />
+      <circle cx="7.49" cy="-4.33" r="1.45" fill="url(#raBallGrad)" />
+      <circle r="6.6" fill="url(#raGoldGrad)" stroke="#8F5D00" stroke-width="0.5" />
+      <circle r="4.8" fill="#0D0D0D" stroke="#6E4700" stroke-width="0.45" />
+    </g>
+
+    <!-- Official Subtitle: تخصصی‌ترین فروشگاه قطعات و لوازم یدکی رنو در ایران -->
+    <text
+      x="340"
+      y="68"
+      text-anchor="middle"
+      direction="rtl"
+      font-family="Vazirmatn, sans-serif"
+      font-weight="700"
+      font-size="15.5"
+      fill="#B8B8B8"
+    >
+      تخصصی‌ترین فروشگاه قطعات و لوازم یدکی <tspan fill="#F7C300" font-weight="900">رنو</tspan> در ایران
+    </text>
+  </g>
+</svg>

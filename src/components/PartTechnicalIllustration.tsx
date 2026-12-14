@@ -132,7 +132,10 @@ export const PartMediaBox: React.FC<PartMediaProps> = ({
       <img
         src={imageUrl}
         alt={title}
+        width={420}
+        height={420}
         loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setImgError(true)}
         className="max-w-full max-h-full w-auto h-auto object-contain object-center mix-blend-multiply transition-transform duration-200 group-hover:scale-[1.03]"

@@ -1,115 +1,65 @@
 <?php
 declare(strict_types=1);
 
+/**
+ * RENOARMAN (رنوآرمان) — Paginated Spare Parts Catalog Endpoint
+ *
+ * Route:
+ *   GET /api/parts/list.php
+ *
+ * Supported Query Parameters:
+ *   - lang:     fa | tr | en (default: fa)
+ *   - model:    optional Renault model slug/name (12 supported models or "all")
+ *   - category: optional category filter (engine, brakes, suspension, filters,
+ *               ignition, transmission, body, or "all")
+ *   - q:        optional search term (localized name/description, OEM, cross-ref,
+ *               engine code, or Renault model)
+ *   - in_stock: optional boolean ("1" | "true")
+ *   - sort:     featured | price-asc | price-desc | stock | newest
+ *   - page:     positive integer >= 1 (default: 1)
+ *   - limit / per_page: positive integer clamped to 1..50 (default: 12)
+ */
+
 require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/query_helpers.php';
 
-if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
-    sendJson(['ok' => false, 'error' => 'Method Not Allowed'], 405);
+$filters = parsePartsListRequest($_GET);
+$lang = $filters['lang'];
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'GET') {
+    header('Allow: GET, OPTIONS');
+    sendJson([
+        'success' => false,
+        'lang' => $lang,
+        'error' => trMsg(
+            $lang,
+            'متد درخواست مجاز نیست. فقط درخواست GET پشتیبانی می‌شود.',
+            'İstek yöntemi desteklenmiyor. Yalnızca GET istekleri kabul edilir.',
+            'Method not allowed. Only GET requests are supported.'
+        ),
+    ], 405);
 }
-
-$lang = getActiveLang($_GET);
-$model = trim((string) ($_GET['model'] ?? 'all'));
-$category = trim((string) ($_GET['category'] ?? 'all'));
-$query = trim((string) ($_GET['q'] ?? ''));
-$inStock = ($_GET['in_stock'] ?? '') === '1' || ($_GET['in_stock'] ?? '') === 'true';
-$sort = trim((string) ($_GET['sort'] ?? 'featured'));
 
 try {
     $pdo = getDbConnection();
+    $payload = fetchPaginatedParts($pdo, $filters);
 
-    $sql = 'SELECT * FROM parts WHERE 1=1';
-    $params = [];
+    // Lightweight HTTP cache header to minimize repeat bandwidth on mobile/desktop
+    header('Cache-Control: public, max-age=60, stale-while-revalidate=120');
 
-    if ($model !== '' && $model !== 'all') {
-        $sql .= ' AND FIND_IN_SET(:model, renault_model) > 0';
-        $params[':model'] = $model;
-    }
-
-    if ($category !== '' && $category !== 'all') {
-        $sql .= ' AND category = :category';
-        $params[':category'] = $category;
-    }
-
-    if ($inStock) {
-        $sql .= ' AND stock > 0';
-    }
-
-    if ($query !== '') {
-        $sql .= ' AND (
-            oem_code LIKE :q
-            OR cross_ref_codes LIKE :q
-            OR engine_codes LIKE :q
-            OR renault_model LIKE :q
-            OR name_fa LIKE :q
-            OR name_tr LIKE :q
-            OR name_en LIKE :q
-            OR desc_fa LIKE :q
-            OR desc_tr LIKE :q
-            OR desc_en LIKE :q
-        )';
-        $params[':q'] = '%' . $query . '%';
-    }
-
-    if ($sort === 'price-asc') {
-        $sql .= ' ORDER BY price ASC';
-    } elseif ($sort === 'price-desc') {
-        $sql .= ' ORDER BY price DESC';
-    } elseif ($sort === 'stock') {
-        $sql .= ' ORDER BY stock DESC';
-    } else {
-        $sql .= ' ORDER BY created_at ASC';
-    }
-
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute($params);
-    $rows = $stmt->fetchAll();
-
-    $parts = array_map(static function (array $row): array {
-        $specs = json_decode((string) ($row['specs_json'] ?? '[]'), true);
-        return [
-            'id' => (string) $row['id'],
-            'oemCode' => (string) $row['oem_code'],
-            'crossRefCodes' => array_values(array_filter(explode(',', (string) $row['cross_ref_codes']))),
-            'category' => (string) $row['category'],
-            'compatibleModels' => array_values(array_filter(explode(',', (string) $row['renault_model']))),
-            'engineCodes' => array_values(array_filter(explode(',', (string) $row['engine_codes']))),
-            'name' => [
-                'fa' => (string) $row['name_fa'],
-                'tr' => (string) $row['name_tr'],
-                'en' => (string) $row['name_en'],
-            ],
-            'shortDesc' => [
-                'fa' => (string) $row['desc_fa'],
-                'tr' => (string) $row['desc_tr'],
-                'en' => (string) $row['desc_en'],
-            ],
-            'origin' => [
-                'fa' => (string) $row['origin_fa'],
-                'tr' => (string) $row['origin_tr'],
-                'en' => (string) $row['origin_en'],
-            ],
-            'specs' => is_array($specs) ? $specs : [],
-            'priceUsd' => (float) $row['price'],
-            'stockCount' => (int) $row['stock'],
-            'imageUrl' => $row['image_webp'] ?: null,
-            'svgDiagramType' => (string) ($row['svg_type'] ?: 'timing'),
-        ];
-    }, $rows);
-
-    sendJson([
-        'ok' => true,
-        'lang' => $lang,
-        'count' => count($parts),
-        'parts' => $parts,
-    ]);
+    sendJson($payload, 200);
 } catch (Throwable $e) {
+    // Log diagnostic details internally without ever exposing SQL or stack traces to clients
+    error_log('[RENOARMAN api/parts/list.php] ' . $e->getMessage());
+
     sendJson([
-        'ok' => false,
+        'success' => false,
+        'lang' => $lang,
         'error' => trMsg(
             $lang,
-            'خطا در دریافت لیست قطعات رنو.',
-            'Yedek parça listesi alınırken hata oluştu.',
-            'Error loading Renault spare parts catalog.'
+            'خطا در بارگذاری کاتالوگ قطعات یدکی رنو. لطفاً چند لحظه بعد دوباره تلاش کنید.',
+            'Renault yedek parça kataloğu yüklenirken bir hata oluştu. Lütfen tekrar deneyin.',
+            'Unable to load the Renault spare parts catalog right now. Please try again shortly.'
         ),
     ], 500);
 }
