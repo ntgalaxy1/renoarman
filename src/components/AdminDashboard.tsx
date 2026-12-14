@@ -788,9 +788,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <a
+                  href="/downloads/renoarman-github.zip"
+                  download="renoarman-github.zip"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-3d-amber text-xs font-extrabold whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'fa'
+                      ? 'دانلود زیپ گیت‌هاب (renoarman)'
+                      : lang === 'tr'
+                      ? 'GitHub ZIP İndir (renoarman)'
+                      : 'Download GitHub ZIP (renoarman)'}
+                  </span>
+                </a>
+                <a
                   href="/downloads/renohadaf-web-release.zip"
                   download="renohadaf-web-release.zip"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-3d-amber text-xs font-extrabold whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-3d-dark border border-[#FFCC00]/40 text-xs font-extrabold text-[#FFCC00] whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>

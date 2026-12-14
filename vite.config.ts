@@ -12,7 +12,7 @@ import {VitePWA} from 'vite-plugin-pwa';
  */
 function serveReleaseDownloadsPlugin(): Plugin {
   const releaseDir = path.resolve(__dirname, 'release');
-  const safeZipPattern = /^\/downloads\/(renohadaf-[a-zA-Z0-9._-]+\.zip)$/;
+  const safeZipPattern = /^\/downloads\/((?:renohadaf|renoarman)-[a-zA-Z0-9._-]+\.zip)$/;
 
   return {
     name: 'serve-release-downloads',

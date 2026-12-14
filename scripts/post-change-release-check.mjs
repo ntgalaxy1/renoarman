@@ -123,11 +123,16 @@ function auditAndroidAndSecrets() {
   const androidZipKB = fs.existsSync(androidZipPath)
     ? (fs.statSync(androidZipPath).size / 1024).toFixed(1)
     : 'N/A';
+  const githubZipPath = path.join(ROOT_DIR, 'release/renoarman-github.zip');
+  const githubZipKB = fs.existsSync(githubZipPath)
+    ? (fs.statSync(githubZipPath).size / 1024).toFixed(1)
+    : 'N/A';
 
   console.log('\n====================================================================');
-  console.log(' POST-CHANGE RELEASE CHECKLIST — RENOHADAF (رنو هدف)');
+  console.log(' POST-CHANGE RELEASE CHECKLIST — RENOARMAN / RENOHADAF (رنو هدف)');
   console.log('====================================================================');
   console.log(` [x] npm run lint & npm test passed`);
+  console.log(` [x] release/renoarman-github.zip built (${githubZipKB} KB, ready for GitHub repo: renoarman)`);
   console.log(` [x] release/renohadaf-web-release.zip built (${zipKB} KB, 0 broken assets)`);
   console.log(` [x] release/${androidZipName} built (${androidZipKB} KB)`);
   console.log(` [x] Capacitor Android synced (android/app/src/main/assets/public)`);
@@ -135,6 +140,7 @@ function auditAndroidAndSecrets() {
   console.log(` [x] Android ID/Version synced: ${gradleAppId} (v${gradleVersionName} / code ${gradleVersionCode})`);
   console.log('--------------------------------------------------------------------');
   console.log(' NEXT DEPLOYMENT ACTIONS:');
+  console.log(' [ ] Upload release/renoarman-github.zip to GitHub repo `renoarman`');
   console.log(' [ ] Extract release/renohadaf-web-release.zip into cPanel public_html');
   console.log('     and verify /, /admin, /api/parts/list.php, /.well-known/assetlinks.json');
   console.log(' [ ] Increment versionCode before store upload, then run:');
@@ -155,6 +161,10 @@ function main() {
   runStep(
     'Android Release Project .zip (npm run release:android:zip)',
     'node scripts/package-android-release.mjs --skip-sync',
+  );
+  runStep(
+    'GitHub Repository .zip (npm run release:github)',
+    'node scripts/package-github-repo.mjs',
   );
   auditAndroidAndSecrets();
 }
