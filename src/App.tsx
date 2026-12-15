@@ -1162,7 +1162,7 @@ export default function App() {
                     ? 'رنوآرمان (RENOARMAN) — تخصصی‌ترین فروشگاه قطعات و لوازم یدکی رنو در ایران'
                     : 'RENOARMAN Genuine Renault Spare Parts Showroom'
                 }
-                className="w-full h-auto min-h-[240px] sm:min-h-[340px] lg:min-h-[420px] object-cover object-center block"
+                className="w-full aspect-[1280/698] sm:aspect-auto sm:min-h-[340px] lg:min-h-[420px] object-cover object-center block"
               />
 
               {/* Measured Contrast Scrim for Crisp Text Legibility */}

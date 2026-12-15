@@ -20,10 +20,11 @@
       "backgroundColor": "#0D0D0D",
       "androidScaleType": "CENTER_CROP",
       "showSpinner": false,
-      "splashFullScreen": true,
-      "splashImmersive": true
+      "splashFullScreen": false,
+      "splashImmersive": false
     },
     "StatusBar": {
+      "overlaysWebView": false,
       "style": "DARK",
       "backgroundColor": "#0D0D0D"
     }

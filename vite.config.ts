@@ -65,11 +65,18 @@ function devPwaCleanupPlugin(): Plugin {
 function serveReleaseDownloadsPlugin(): Plugin {
   const rootDir = ROOT_DIR;
   const releaseDir = path.resolve(rootDir, 'release');
-  const safeZipPattern = /^\/downloads\/(renoarman-[a-zA-Z0-9._-]+\.zip)$/;
+  const safeReleasePattern = /^\/downloads\/(renoarman-[a-zA-Z0-9._-]+\.(?:zip|apk|aab))$/;
   const inFlightBuilds = new Map<string, Promise<void>>();
+
+  function getContentType(fileName: string): string {
+    if (fileName.endsWith('.apk')) return 'application/vnd.android.package-archive';
+    if (fileName.endsWith('.aab')) return 'application/octet-stream';
+    return 'application/zip';
+  }
 
   async function ensureReleaseArchive(fileName: string, filePath: string): Promise<void> {
     if (fs.existsSync(filePath)) return;
+    if (!fileName.endsWith('.zip')) return;
 
     let buildPromise = inFlightBuilds.get(fileName);
     if (!buildPromise) {
@@ -101,7 +108,7 @@ function serveReleaseDownloadsPlugin(): Plugin {
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const rawUrl = (req.url || '').split('?')[0];
-        const match = safeZipPattern.exec(rawUrl);
+        const match = safeReleasePattern.exec(rawUrl);
         if (!match) return next();
 
         const fileName = match[1];
@@ -119,14 +126,14 @@ function serveReleaseDownloadsPlugin(): Plugin {
               res.setHeader('Content-Type', 'application/json; charset=utf-8');
               res.end(
                 JSON.stringify({
-                  error: 'Release archive could not be generated.',
+                  error: 'Release file not found.',
                 }),
               );
               return;
             }
             const stat = fs.statSync(filePath);
             res.statusCode = 200;
-            res.setHeader('Content-Type', 'application/zip');
+            res.setHeader('Content-Type', getContentType(fileName));
             res.setHeader('Content-Length', String(stat.size));
             res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
             res.setHeader('Cache-Control', 'no-store');

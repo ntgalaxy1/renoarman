@@ -348,8 +348,8 @@ export const Header: React.FC<HeaderProps> = ({
         data-testid="storefront-header"
         className="relative lg:sticky lg:top-0 z-40 w-full max-w-full bg-[#0D0D0D]/95 backdrop-blur-md text-[#FFFFFF] shadow-[0_8px_28px_rgba(0,0,0,0.85)]"
       >
-        <div className="w-full max-w-[1340px] mx-auto px-3 sm:px-5 py-2.5 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2.5 sm:gap-3 lg:gap-4 min-w-0">
-          {/* 1. Canonical Brand Lockup (Single instance in header) */}
+        <div className="w-full max-w-[1340px] mx-auto px-3.5 sm:px-5 py-2.5 sm:py-3 flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-2.5 gap-y-2.5 sm:gap-3 lg:gap-4 min-w-0">
+          {/* 1. Canonical Brand Lockup (Clean breathing room on mobile & desktop) */}
           <a
             href="#top"
             onClick={(e) => {
@@ -358,16 +358,16 @@ export const Header: React.FC<HeaderProps> = ({
               onNavScroll('top');
             }}
             aria-label="RENOARMAN | رنوآرمان"
-            className="inline-flex items-center gap-2 sm:gap-2.5 shrink-0 min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F7C300] rounded-lg group"
+            className="order-1 inline-flex items-center gap-2 sm:gap-2.5 shrink-0 min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F7C300] rounded-lg group"
           >
-            <RenaultDiamond3D className="w-7 h-9 sm:w-9 sm:h-11 shrink-0 drop-shadow-[0_4px_10px_rgba(247,195,0,0.28)] transition-transform duration-150 group-hover:scale-105" />
+            <RenaultDiamond3D className="w-7 h-8 sm:w-9 sm:h-11 shrink-0 drop-shadow-[0_4px_10px_rgba(247,195,0,0.28)] transition-transform duration-150 group-hover:scale-105" />
             <RenoArmanCombinedLogo
               showSubtitle={false}
-              className="w-[122px] sm:w-[154px] lg:w-[168px] h-auto transition-transform duration-150 group-hover:scale-[1.01]"
+              className="w-[126px] sm:w-[154px] lg:w-[168px] h-auto transition-transform duration-150 group-hover:scale-[1.01]"
             />
           </a>
 
-          {/* 2. Single Primary Trilingual Navigation Bar */}
+          {/* 2. Primary Trilingual Navigation Bar (Single crisp strip on mobile, inline on desktop) */}
           <nav
             aria-label={
               lang === 'fa'
@@ -376,7 +376,7 @@ export const Header: React.FC<HeaderProps> = ({
                 ? 'Ana Gezinme Menüsü'
                 : 'Primary Navigation'
             }
-            className="order-3 lg:order-2 w-full lg:w-auto flex flex-wrap lg:flex-nowrap items-center justify-center lg:justify-start gap-x-3.5 sm:gap-x-5 gap-y-1.5 pt-1.5 lg:pt-0 border-t border-[#B8B8B8]/10 lg:border-t-0 text-xs sm:text-[13px] font-extrabold text-[#FFFFFF] min-w-0"
+            className="order-3 lg:order-2 w-full lg:w-auto flex flex-nowrap items-center justify-between sm:justify-center lg:justify-start gap-x-3 sm:gap-x-5 overflow-x-auto no-scrollbar pt-2 lg:pt-0 border-t border-[#B8B8B8]/10 lg:border-t-0 text-[11.5px] sm:text-[13px] font-extrabold text-[#FFFFFF] min-w-0"
           >
             <button
               type="button"
@@ -418,9 +418,9 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           </nav>
 
-          {/* 3. Single Live OEM & Part Search Input */}
-          <div className="order-4 lg:order-3 w-full lg:w-auto lg:flex-1 lg:max-w-[260px] xl:max-w-[320px] min-w-0">
-            <div className="relative flex items-center w-full rounded-xl bg-[#161616] overflow-hidden border border-[#B8B8B8]/25 focus-within:border-[#F7C300]">
+          {/* 3. Live OEM & Part Search Input (+ compact mobile language switcher on <sm so Row 1 stays spacious) */}
+          <div className="order-4 lg:order-3 w-full lg:w-auto lg:flex-1 lg:max-w-[260px] xl:max-w-[320px] flex items-center gap-2 min-w-0">
+            <div className="relative flex items-center flex-1 min-w-0 rounded-xl bg-[#161616] overflow-hidden border border-[#B8B8B8]/25 focus-within:border-[#F7C300]">
               <label htmlFor="header-parts-search" className="sr-only">
                 {t.searchPlaceholder}
               </label>
@@ -431,10 +431,10 @@ export const Header: React.FC<HeaderProps> = ({
                 onChange={(e) => onSearchChange(e.target.value)}
                 placeholder={
                   lang === 'fa'
-                    ? 'جستجوی قطعه، کد فنی OEM یا مدل...'
+                    ? 'جستجوی قطعه، کد OEM یا مدل...'
                     : t.searchPlaceholder
                 }
-                className="w-full min-w-0 bg-transparent px-3 py-1.5 text-xs text-[#FFFFFF] placeholder:text-[#B8B8B8] focus:outline-none font-medium"
+                className="w-full min-w-0 bg-transparent px-3 py-2 text-xs text-[#FFFFFF] placeholder:text-[#B8B8B8] focus:outline-none font-medium"
               />
               <button
                 type="button"
@@ -442,17 +442,61 @@ export const Header: React.FC<HeaderProps> = ({
                 aria-label={t.searchPlaceholder}
                 className="px-3 py-2 bg-[#F7C300] hover:bg-[#FFE047] text-[#0D0D0D] shrink-0 flex items-center justify-center cursor-pointer transition-colors"
               >
-                <Search className="w-3.5 h-3.5 text-[#0D0D0D] stroke-[2.5]" />
+                <Search className="w-4 h-4 text-[#0D0D0D] stroke-[2.5]" />
+              </button>
+            </div>
+
+            {/* Compact Language Switcher for narrow mobile screens (<sm) */}
+            <div
+              role="group"
+              aria-label="Language Switcher Mobile"
+              className="flex sm:hidden items-center gap-0.5 bg-[#161616] border border-[#B8B8B8]/25 rounded-xl p-0.5 text-[10.5px] font-bold shrink-0"
+            >
+              <button
+                type="button"
+                onClick={() => onSelectLang('fa')}
+                aria-pressed={lang === 'fa'}
+                className={`px-2 py-1.5 rounded-lg cursor-pointer whitespace-nowrap ${
+                  lang === 'fa'
+                    ? 'bg-[#F7C300] text-[#0D0D0D] font-extrabold'
+                    : 'text-[#B8B8B8] hover:text-[#FFFFFF]'
+                }`}
+              >
+                فارسی
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectLang('tr')}
+                aria-pressed={lang === 'tr'}
+                className={`px-1.5 py-1.5 rounded-lg cursor-pointer font-latin whitespace-nowrap ${
+                  lang === 'tr'
+                    ? 'bg-[#F7C300] text-[#0D0D0D] font-extrabold'
+                    : 'text-[#B8B8B8] hover:text-[#FFFFFF]'
+                }`}
+              >
+                TR
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectLang('en')}
+                aria-pressed={lang === 'en'}
+                className={`px-1.5 py-1.5 rounded-lg cursor-pointer font-latin whitespace-nowrap ${
+                  lang === 'en'
+                    ? 'bg-[#F7C300] text-[#0D0D0D] font-extrabold'
+                    : 'text-[#B8B8B8] hover:text-[#FFFFFF]'
+                }`}
+              >
+                EN
               </button>
             </div>
           </div>
 
-          {/* 4. Utility Actions: Trilingual Switcher, Account, Optional PWA & Primary Gold Cart CTA */}
-          <div className="order-2 lg:order-4 flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
+          {/* 4. Utility Actions: Language Switcher (sm+), Account, Optional PWA & Primary Gold Cart CTA */}
+          <div className="order-2 lg:order-4 flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
             <div
               role="group"
               aria-label="Language Switcher"
-              className="flex items-center gap-0.5 bg-[#161616] border border-[#B8B8B8]/25 rounded-lg p-0.5 text-[11px] font-bold"
+              className="hidden sm:flex items-center gap-0.5 bg-[#161616] border border-[#B8B8B8]/25 rounded-lg p-0.5 text-[11px] font-bold"
             >
               <button
                 type="button"
@@ -496,9 +540,9 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={onOpenAuthOrProfile}
               aria-label={currentUser ? `${t.navAccount}: ${currentUser.fullName}` : t.navAccount}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl btn-3d-dark text-xs font-bold cursor-pointer min-w-0 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 sm:py-1.5 rounded-xl btn-3d-dark text-xs font-bold cursor-pointer min-w-0 whitespace-nowrap"
             >
-              <User className="w-3.5 h-3.5 text-[#F7C300] shrink-0" />
+              <User className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#F7C300] shrink-0" />
               <span className="hidden sm:inline truncate max-w-[105px]">
                 {currentUser ? currentUser.fullName : t.navAccount}
               </span>
@@ -526,10 +570,10 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={onOpenCart}
               aria-label={`${t.cartButton} (${cartCount})`}
-              className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-extrabold rounded-xl btn-3d-amber whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 sm:py-1.5 text-xs font-extrabold rounded-xl btn-3d-amber whitespace-nowrap cursor-pointer"
             >
-              <ShoppingCart className="w-3.5 h-3.5 stroke-[2.5] shrink-0" />
-              <span className="hidden xs:inline sm:inline">{t.cartButton}</span>
+              <ShoppingCart className="w-4 h-4 sm:w-3.5 sm:h-3.5 stroke-[2.5] shrink-0" />
+              <span className="hidden sm:inline">{t.cartButton}</span>
               {cartCount > 0 && (
                 <span className="font-latin tabular-nums font-extrabold px-1.5 py-0.5 rounded-md bg-[#0D0D0D] text-[#F7C300] text-[11px]">
                   {cartCount}
