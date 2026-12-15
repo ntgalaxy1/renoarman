@@ -31,7 +31,7 @@ android {
 
     signingConfigs {
         release {
-            if (releaseStoreFile) {
+            if (releaseStoreFile && file(releaseStoreFile).exists()) {
                 storeFile file(releaseStoreFile)
                 storePassword releaseStorePassword
                 keyAlias releaseKeyAlias
@@ -45,7 +45,7 @@ android {
 
     buildTypes {
         release {
-            if (releaseStoreFile) {
+            if (releaseStoreFile && file(releaseStoreFile).exists()) {
                 signingConfig signingConfigs.release
             }
             minifyEnabled true
