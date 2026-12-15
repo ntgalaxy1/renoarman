@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  auditGitignoreForSecrets,
   auditStagedReleasePaths,
   auditTextForHardcodedSecrets,
+  buildGitHubReleaseArtifactNames,
   extractReferencedAssetPaths,
   findMissingReferencedAssets,
   isExcludedFromWebRelease,
+  parseGradleVersionDefaults,
   validateAndroidReleaseConsistency,
 } from './releaseRules';
 
@@ -115,4 +118,32 @@ test('auditTextForHardcodedSecrets blocks real credentials while allowing env lo
     keyPassword "AnotherSecret456"
   `;
   assert.equal(auditTextForHardcodedSecrets(unsafeGradle).length, 2);
+});
+
+test('buildGitHubReleaseArtifactNames, parseGradleVersionDefaults, and auditGitignoreForSecrets enforce GitHub Release contract', () => {
+  const artifacts = buildGitHubReleaseArtifactNames('10.0.1');
+  assert.equal(artifacts.tag, 'v10.0.1');
+  assert.equal(artifacts.webZipCanonical, 'renoarman-web-release.zip');
+  assert.equal(artifacts.webZipVersioned, 'renoarman-web-release-v10.0.1.zip');
+  assert.equal(artifacts.googlePlayAab, 'renoarman-google-play-v10.0.1.aab');
+  assert.equal(artifacts.cafeBazaarAab, 'renoarman-cafe-bazaar-v10.0.1.aab');
+  assert.equal(artifacts.cafeBazaarReleaseApk, 'renoarman-cafe-bazaar-v10.0.1-release.apk');
+  assert.equal(artifacts.installableApk, 'renoarman-v10.0.1-installable.apk');
+  assert.equal(artifacts.checksumsFile, 'renoarman-v10.0.1-SHA256SUMS.txt');
+
+  const parsed = parseGradleVersionDefaults(`
+    def resolvedVersionCode = (System.getenv("ANDROID_VERSION_CODE") ?: "100001").toInteger()
+    def resolvedVersionName = System.getenv("ANDROID_VERSION_NAME") ?: "10.0.1"
+  `);
+  assert.deepEqual(parsed, { versionCode: 100001, versionName: '10.0.1' });
+
+  const missingIgnores = auditGitignoreForSecrets('node_modules/\ndist/\n');
+  assert.ok(missingIgnores.includes('.env'));
+  assert.ok(missingIgnores.includes('*.jks'));
+  assert.deepEqual(
+    auditGitignoreForSecrets(
+      'node_modules/\ndist/\nrelease/\n.env\nkeystore.properties\n*.jks\n*.keystore\n',
+    ),
+    [],
+  );
 });

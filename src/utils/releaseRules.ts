@@ -220,3 +220,69 @@ export function auditTextForHardcodedSecrets(text: string): string[] {
   return findings;
 }
 
+export interface GitHubReleaseArtifactManifest {
+  tag: string;
+  webZipCanonical: string;
+  webZipVersioned: string;
+  googlePlayAab: string;
+  cafeBazaarAab: string;
+  cafeBazaarReleaseApk: string;
+  installableApk: string;
+  checksumsFile: string;
+}
+
+/**
+ * Generates canonical GitHub Release asset filenames for a given semantic version.
+ */
+export function buildGitHubReleaseArtifactNames(versionName: string): GitHubReleaseArtifactManifest {
+  const clean = versionName.trim().replace(/^v/i, '');
+  const tag = `v${clean}`;
+  return {
+    tag,
+    webZipCanonical: 'renoarman-web-release.zip',
+    webZipVersioned: `renoarman-web-release-${tag}.zip`,
+    googlePlayAab: `renoarman-google-play-${tag}.aab`,
+    cafeBazaarAab: `renoarman-cafe-bazaar-${tag}.aab`,
+    cafeBazaarReleaseApk: `renoarman-cafe-bazaar-${tag}-release.apk`,
+    installableApk: `renoarman-${tag}-installable.apk`,
+    checksumsFile: `renoarman-${tag}-SHA256SUMS.txt`,
+  };
+}
+
+/**
+ * Parses default versionCode and versionName from android/app/build.gradle
+ * supporting both CI env-override defaults and literal declarations.
+ */
+export function parseGradleVersionDefaults(gradleText: string): {
+  versionCode: number;
+  versionName: string;
+} {
+  const codeMatch =
+    gradleText.match(/ANDROID_VERSION_CODE"\)\s*\?:\s*"(\d+)"/) ||
+    gradleText.match(/versionCode\s+(\d+)/);
+  const nameMatch =
+    gradleText.match(/ANDROID_VERSION_NAME"\)\s*\?:\s*"([^"]+)"/) ||
+    gradleText.match(/versionName\s+["']([^"']+)["']/);
+  return {
+    versionCode: codeMatch ? Number(codeMatch[1]) : 0,
+    versionName: nameMatch ? nameMatch[1] : '',
+  };
+}
+
+/**
+ * Verifies that .gitignore blocks all secret files, keystores, and build outputs.
+ */
+export function auditGitignoreForSecrets(gitignoreText: string): string[] {
+  const requiredRules = [
+    '.env',
+    'keystore.properties',
+    '*.jks',
+    '*.keystore',
+    'release/',
+    'dist/',
+    'node_modules/',
+  ];
+  return requiredRules.filter((rule) => !gitignoreText.includes(rule));
+}
+
+

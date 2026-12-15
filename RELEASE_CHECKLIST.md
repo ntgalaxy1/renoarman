@@ -1,133 +1,111 @@
-# Release Checklist & Packaging Guide — Renoarman / رنوآرمان
+# Release Checklist & GitHub CI/CD Guide — Renoarman / رنوآرمان
 
-Follow this repeatable checklist after every code or asset change to build and deploy both the **cPanel Website Release (`.zip`)** and the **Android Store Releases (Google Play & Cafe Bazaar)**.
-
----
-
-## 1. Pre-Release Quality & Security Checks
-
-- [ ] Run TypeScript type check & unit tests:
-  ```bash
-  npm run lint
-  npm test
-  ```
-- [ ] Verify trilingual UI (`fa`, `tr`, `en`), RTL/LTR switching, `/admin` route isolation, zero duplicated sections, and zero horizontal overflow (`320px+`).
-- [ ] Confirm zero secrets are embedded in `src/`, `dist/`, `twa-manifest.json`, or `capacitor.config.json`:
-  - Database credentials live **only** in cPanel server environment variables or an unbundled `.env` outside `public_html`.
-  - Android keystore credentials live **only** in gitignored `android/keystore.properties` or CI env vars (`ANDROID_KEYSTORE_*`).
+Follow this repeatable checklist after every code or asset change so **all source files, website upload `.zip` archives, and signed Android release artifacts (Google Play & Cafe Bazaar)** are cleanly built, verified, and published in **GitHub Releases**.
 
 ---
 
-## 2. Website Upload Package (`.zip` Ready for Hosting / cPanel)
+## 1. Repository & Artifact Locations
 
-### Build & Package Command
+| Item | Location | Tracked in Git? |
+| --- | --- | --- |
+| Frontend source (`fa`/`tr`/`en`, Storefront + `/admin`) | `src/` | Yes |
+| PHP 8+ PDO MySQL APIs & Apache `.htaccess` | `public/api/`, `public/.htaccess`, `public/.well-known/assetlinks.json` | Yes |
+| MySQL schema & env template | `database/schema.sql`, `database/cpanel.env.example` | Yes |
+| Capacitor Android wrapper (`com.renoarman.store`) | `android/` | Yes (excluding `build/`, `.gradle/`, `assets/public/`) |
+| Automated GitHub Actions release pipeline | `.github/workflows/release.yml` | Yes |
+| Local build, check & version-bump scripts | `scripts/*.mjs` | Yes |
+| Website upload `.zip` (`renoarman-web-release.zip`) | **GitHub Releases** & Actions Artifacts (`release/` locally) | No (`.gitignore`) |
+| Google Play `.aab` & Cafe Bazaar `.aab` / `.apk` | **GitHub Releases** & Actions Artifacts (`release/` locally) | No (`.gitignore`) |
+| Real secrets (`.env`, `keystore.properties`, `*.jks`) | **GitHub Secrets** / cPanel server env only | **NEVER** |
+
+---
+
+## 2. Automated Post-Change Release Workflow (Every Change)
+
+### Step A — Bump Version (Required before each store upload)
 ```bash
-npm run release:web
+npm run version:bump -- patch
+# Or explicit: npm run version:bump -- 10.0.2 100002
 ```
-This runs the production Vite build, verifies **0 broken asset paths**, strips dev clutter (`node_modules/`, `.git/`, tests, source maps, `.env`, unreferenced raw `.jpg` files), and generates:
-- **`release/renoarman-web-release.zip`**
+This synchronizes `versionName` and `versionCode` across `package.json`, `android/app/build.gradle`, and `twa-manifest.json`.
 
-### Clean Deployable Package Structure (`renoarman-web-release.zip`)
-```text
-renoarman-web-release.zip
-├── .htaccess                      # Apache SPA fallback (/ & /admin), /api/* PHP pass-through, WebP cache & secret protection
-├── .well-known/
-│   └── assetlinks.json            # Android Digital Asset Links (replace SHA-256 fingerprints before Play launch)
-├── index.html                     # Production SPA entry point
-├── manifest.webmanifest           # PWA manifest
-├── sw.js & workbox-*.js           # Service worker for offline shell + WebP/API caching
-├── icon.svg                       # Vector icon
-├── apple-touch-icon.png           # iOS home screen icon
-├── pwa-192x192.png                # PWA / Android launcher icon
-├── pwa-512x512.png                # High-res PWA / store icon
-├── pwa-maskable-512x512.png       # Adaptive maskable Android icon
-├── assets/
-│   ├── *.js & *.css               # Code-split, minified Vite bundles (no sourcemaps)
-│   ├── aistudio/
-│   │   └── hero_renoarman.webp    # Optimized WebP hero banner
-│   └── renault/
-│       ├── car_renault_*.webp     # 12 lightweight WebP Renault model visuals
-│       ├── cat_*.webp             # 7 lightweight WebP category visuals
-│       ├── prod_*.webp            # Optimized WebP spare part visuals
-│       ├── badge_*.webp           # 3 assurance badges
-│       └── renoarman-logo.svg     # Standalone brand vector logo
-├── api/                           # PHP 8+ PDO MySQL backend endpoints
-│   ├── config.php & db.php
-│   ├── auth/                      # register, login, forgot-password, reset-password
-│   ├── parts/                     # paginated list.php (LIMIT/OFFSET)
-│   ├── profile/                   # update.php
-│   ├── orders/                    # create.php, list.php
-│   ├── suppliers/                 # apply.php
-│   └── admin/                     # role-protected parts, orders, suppliers endpoints
-└── database/                      # Protected from HTTP access by .htaccess
-    ├── schema.sql                 # Import once in cPanel phpMyAdmin
-    └── cpanel.env.example         # Reference template for cPanel DB env vars
+### Step B — Run Local Verification & Packaging
+```bash
+npm run release:all
 ```
+This automatically executes:
+1. `npm run lint` (`tsc --noEmit`)
+2. `npm test` (all unit test suites)
+3. `npm run release:web` (Vite production build + 0 broken asset check -> `release/renoarman-web-release.zip`)
+4. `npx cap sync android` (syncs latest production bundle into `android/`)
+5. `npm run release:android:zip` & `npm run release:github`
+6. Security & consistency audit (`.gitignore`, `.github/workflows/release.yml`, matching `com.renoarman.store` package ID and version, zero secrets in `dist/` or `release/`)
+7. Generates `release/SHA256SUMS.txt` and `release/RELEASE_NOTES.md`
 
-### cPanel Deployment Steps (`public_html`)
-1. Open **cPanel -> File Manager -> `public_html`**.
-2. Upload **`release/renoarman-web-release.zip`** and click **Extract**.
-3. Open **phpMyAdmin**, select your MySQL database, and import `database/schema.sql` (then delete `database/` from `public_html` once imported).
-4. Configure your MySQL credentials (`DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASS`, `JWT_SECRET`, `ADMIN_EMAIL`) via cPanel environment variables or server-side config outside `public_html` using `database/cpanel.env.example` as reference.
-5. Verify in a browser:
-   - `https://yourdomain.com/` loads cleanly in `fa` / `tr` / `en` with WebP images and zero console errors.
-   - `https://yourdomain.com/admin` loads the isolated admin dashboard.
-   - `https://yourdomain.com/api/parts/list.php?lang=fa&page=1&limit=8` returns valid paginated JSON.
-   - `https://yourdomain.com/.well-known/assetlinks.json` returns `200 OK` JSON.
+### Step C — Push to GitHub (Triggers Automated GitHub Release)
+```bash
+git add -A
+git commit -m "Release v10.0.1"
+git push origin main
+# Optional explicit version tag:
+git tag v10.0.1 && git push origin v10.0.1
+```
+GitHub Actions (`.github/workflows/release.yml`) automatically builds and publishes to **GitHub -> Releases (`v10.0.1`)**:
+- `renoarman-web-release.zip` & `renoarman-web-release-v10.0.1.zip`
+- `renoarman-google-play-v10.0.1.aab`
+- `renoarman-cafe-bazaar-v10.0.1.aab`
+- `renoarman-cafe-bazaar-v10.0.1-release.apk`
+- `renoarman-v10.0.1-installable.apk`
+- `renoarman-android-project-v10.0.1.zip`
+- `renoarman-v10.0.1-SHA256SUMS.txt`
+
+Verify integrity of any downloaded file with:
+```bash
+sha256sum -c renoarman-v10.0.1-SHA256SUMS.txt
+```
 
 ---
 
-## 3. Capacitor Android Wrapper Release Packaging (Google Play & Cafe Bazaar)
+## 3. cPanel (`public_html`) Website Upload Steps
 
-The native Capacitor Android project is initialized in `android/` with:
-- **App Name:** `Renoarman | رنوآرمان` (`android/app/src/main/res/values/strings.xml`)
-- **Application ID / Package ID:** `com.renoarman.store`
-- **Version:** `versionCode 100001` / `versionName "10.0.1"` (kept aligned across `android/app/build.gradle` and `twa-manifest.json`)
-- **Icon & Splash:** Matte `#0D0D0D` adaptive launcher icon (`@drawable/ic_launcher_foreground`) and dark splash theme (`values/styles.xml`)
-- **Verified HTTPS App Links:** `android:autoVerify="true"` for `https://renoarman.com/` matching `/.well-known/assetlinks.json`
-- **Store Product Flavors:** `googlePlay` and `cafeBazaar` configured in `android/app/build.gradle`
-- **Automated Archives:** `npm run release:all` produces `release/renoarman-github.zip`, `release/renoarman-web-release.zip`, and `release/renoarman-android-v10.0.1.zip`
+1. Download **`renoarman-web-release.zip`** from the latest **GitHub Release** (or local `release/renoarman-web-release.zip`).
+2. Open **cPanel -> File Manager -> `public_html`**.
+3. Click **Upload**, select `renoarman-web-release.zip`, then right-click -> **Extract** into `public_html`.
+4. **First-time database setup only:**
+   - Open **phpMyAdmin**, select your MySQL database, and import `database/schema.sql`.
+   - Delete `public_html/database/` after import.
+   - Set server environment variables (`RENOARMAN_DB_HOST`, `RENOARMAN_DB_NAME`, `RENOARMAN_DB_USER`, `RENOARMAN_DB_PASS`, `RENOARMAN_AUTH_SECRET`) using `database/cpanel.env.example` as reference.
+5. Verify live URLs over HTTPS:
+   - `https://renoarman.ir/` — trilingual (`fa`, `tr`, `en`), RTL/LTR, WebP assets, zero horizontal overflow (`320px+`), zero admin controls.
+   - `https://renoarman.ir/admin` — isolated Admin Management Panel (set your initial admin password on first visit).
+   - `https://renoarman.ir/api/parts/list.php?lang=fa&page=1&limit=8` — valid JSON response.
+   - `https://renoarman.ir/.well-known/assetlinks.json` — valid JSON `200 OK`.
 
-### Pre-Build Setup (One-Time)
-1. Generate an upload keystore (store safely outside git):
+> **Optional Automatic cPanel Deploy:** Add `CPANEL_FTP_SERVER`, `CPANEL_FTP_USERNAME`, `CPANEL_FTP_PASSWORD` (and optional `CPANEL_FTP_DIR`) in GitHub Repository Secrets to deploy `renoarman-web-release.zip` automatically after every GitHub Actions build.
+
+---
+
+## 4. Google Play & Cafe Bazaar Upload Steps
+
+### One-Time Signing Setup
+1. Generate a private upload keystore once locally:
    ```bash
-   keytool -genkeypair -v -keystore android-release/upload-keystore.jks \
-     -alias renoarman-release -keyalg RSA -keysize 2048 -validity 10000
+   npm run android:keystore
    ```
-2. Copy `android-release/keystore.properties.example` to `android/keystore.properties` (gitignored) and enter your keystore path, alias, and passwords — or supply `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` in CI.
-3. Replace the SHA-256 placeholders in `public/.well-known/assetlinks.json` with your Google Play App Signing and Cafe Bazaar release certificate SHA-256 fingerprints, then re-run `npm run release:web` and upload to your domain.
+   Back up `android-release/upload-keystore.jks` securely offline (it is gitignored and must NEVER be committed).
+2. Add the 4 printed values to **GitHub -> Settings -> Secrets and variables -> Actions**:
+   - `ANDROID_KEYSTORE_BASE64`
+   - `ANDROID_KEYSTORE_PASSWORD`
+   - `ANDROID_KEY_ALIAS`
+   - `ANDROID_KEY_PASSWORD`
+3. Add your Google Play App Signing and Cafe Bazaar release certificate SHA-256 fingerprints to `public/.well-known/assetlinks.json`.
 
-### Capacitor Android Wrapper Build Commands
-```bash
-# 1. Build latest production frontend & sync into Android wrapper
-npm run build && npx cap sync android
-# (Shortcut: npm run release:android:sync)
+### Uploading to Google Play Console
+1. Download **`renoarman-google-play-v10.0.1.aab`** from **GitHub Releases**.
+2. Open **Google Play Console -> Renoarman (`com.renoarman.store`) -> Release -> Production** (or Internal/Closed Testing).
+3. Click **Create new release**, upload `renoarman-google-play-v10.0.1.aab`, confirm `versionCode` (`100001`) incremented above the prior upload, paste release notes, and click **Review release -> Start rollout**.
 
-# 2. Google Play — Signed Android App Bundle (.aab)
-cd android && ./gradlew bundleGooglePlayRelease
-# (Shortcut: npm run release:android:play)
-# Output: android/app/build/outputs/bundle/googlePlayRelease/app-googlePlay-release.aab
-
-# 3. Cafe Bazaar — Signed App Bundle (.aab) & Release APK (.apk)
-cd android && ./gradlew bundleCafeBazaarRelease assembleCafeBazaarRelease
-# (Shortcut: npm run release:android:bazaar)
-# Outputs:
-#   android/app/build/outputs/bundle/cafeBazaarRelease/app-cafeBazaar-release.aab
-#   android/app/build/outputs/apk/cafeBazaar/release/app-cafeBazaar-release.apk
-```
-
----
-
-## 4. Automated Post-Change Release Checklist
-
-Run the automated post-change verifier after every code or asset edit:
-```bash
-npm run release:check
-```
-
-- [ ] Run `npm run lint`, `npm test`, and `npm run release:web` after every change.
-- [ ] Sync Android wrapper via `npm run build && npx cap sync android`.
-- [ ] Extract `release/renoarman-web-release.zip` into cPanel `public_html` and verify `/`, `/admin`, `/api/parts/list.php`, and `/.well-known/assetlinks.json` over HTTPS.
-- [ ] Confirm zero secrets (database passwords, API keys, or keystore credentials) exist in `dist/`, `release/`, or tracked Android configs.
-- [ ] Increment Android `versionCode` (and `versionName` as needed) in `android/app/build.gradle` and `twa-manifest.json`, then upload the signed `.aab` (`bundleGooglePlayRelease`) to **Google Play Console** and the signed `.aab` / `.apk` (`bundleCafeBazaarRelease` / `assembleCafeBazaarRelease`) to **Cafe Bazaar Developer Panel**.
-
+### Uploading to Cafe Bazaar Developer Panel (Pishkhan)
+1. Download **`renoarman-cafe-bazaar-v10.0.1.aab`** (recommended) or **`renoarman-cafe-bazaar-v10.0.1-release.apk`** from **GitHub Releases**.
+2. Open **Pishkhan Cafe Bazaar (`pishkhan.cafebazaar.ir`) -> Apps -> Renoarman (`com.renoarman.store`) -> New Release**.
+3. Upload the signed `.aab` or `.apk` file, verify `versionCode` (`100001`) and `versionName` (`10.0.1`), add Persian changelog notes, and submit for review.

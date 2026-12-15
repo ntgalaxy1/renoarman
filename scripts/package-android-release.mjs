@@ -23,7 +23,9 @@ function readAndroidVersionName() {
   const gradlePath = path.join(ROOT_DIR, 'android/app/build.gradle');
   if (fs.existsSync(gradlePath)) {
     const text = fs.readFileSync(gradlePath, 'utf8');
-    const match = text.match(/versionName\s+["']([^"']+)["']/);
+    const match =
+      text.match(/ANDROID_VERSION_NAME"\)\s*\?:\s*"([^"]+)"/) ||
+      text.match(/versionName\s+["']([^"']+)["']/);
     if (match) return match[1];
   }
   return '10.0.1';
@@ -108,8 +110,8 @@ function createZipArchive(entries, outPath) {
     centralHeader.writeUInt32LE(payload.length, 20);
     centralHeader.writeUInt32LE(rawData.length, 24);
     centralHeader.writeUInt16LE(nameBuf.length, 28);
-    // Preserve executable bit on gradlew
-    if (entry.zipRel.endsWith('/gradlew') || entry.zipRel === 'gradlew') {
+    // Preserve executable bit on gradlew and .sh scripts
+    if (entry.zipRel.endsWith('/gradlew') || entry.zipRel === 'gradlew' || entry.zipRel.endsWith('.sh')) {
       centralHeader.writeUInt32LE((0o100755 << 16) >>> 0, 38);
     } else {
       centralHeader.writeUInt32LE((0o100644 << 16) >>> 0, 38);
@@ -174,10 +176,13 @@ function main() {
   const rootFiles = [
     'capacitor.config.json',
     'twa-manifest.json',
+    'README.md',
     'RELEASE_CHECKLIST.md',
     'android-release/keystore.properties.example',
     'android-release/signing-config.gradle',
-    '.github/workflows/android-release.yml',
+    'android-release/BUILD_APK_AAB.bat',
+    'android-release/build-apk-aab.sh',
+    '.github/workflows/release.yml',
   ];
   for (const rel of rootFiles) {
     const fullPath = path.join(ROOT_DIR, rel);

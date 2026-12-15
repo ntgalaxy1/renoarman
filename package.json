@@ -13,9 +13,12 @@
     "release:web": "node scripts/package-web-release.mjs",
     "release:android:sync": "npm run build && npx cap sync android",
     "release:android:zip": "node scripts/package-android-release.mjs",
+    "release:android:auto": "node scripts/auto-build-android.mjs",
+    "android:keystore": "node scripts/generate-upload-keystore.mjs",
     "release:github": "node scripts/package-github-repo.mjs",
     "release:android:play": "npm run release:android:sync && cd android && ./gradlew bundleGooglePlayRelease",
     "release:android:bazaar": "npm run release:android:sync && cd android && ./gradlew bundleCafeBazaarRelease assembleCafeBazaarRelease",
+    "version:bump": "node scripts/bump-version.mjs",
     "release:all": "npm run release:check",
     "release:check": "node scripts/post-change-release-check.mjs"
   },

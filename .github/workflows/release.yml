@@ -1,0 +1,272 @@
+name: Renoarman — Automated Web & Android Release Pipeline
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Optional versionName override (e.g. 10.0.2). Leave empty to use android/app/build.gradle.'
+        required: false
+        default: ''
+      version_code:
+        description: 'Optional integer versionCode override (e.g. 100002). Leave empty to use android/app/build.gradle.'
+        required: false
+        default: ''
+      deploy_cpanel:
+        description: 'Deploy website ZIP to cPanel FTP (requires CPANEL_FTP_* secrets)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: renoarman-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build Web (.zip) + Android (.aab & .apk) & Publish GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve release versionName & versionCode
+        id: version
+        env:
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          DEFAULT_NAME=$(grep -oP 'ANDROID_VERSION_NAME"\)\s*\?:\s*"\K[^"]+' android/app/build.gradle || grep -oP 'versionName\s+"\K[^"]+' android/app/build.gradle | head -n 1)
+          DEFAULT_CODE=$(grep -oP 'ANDROID_VERSION_CODE"\)\s*\?:\s*"\K[0-9]+' android/app/build.gradle || grep -oP 'versionCode\s+\K[0-9]+' android/app/build.gradle | head -n 1)
+
+          APP_VER="${DEFAULT_NAME:-10.0.1}"
+          APP_CODE="${DEFAULT_CODE:-100001}"
+
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$GITHUB_REF_NAME" == v* ]]; then
+            APP_VER="${GITHUB_REF_NAME#v}"
+          fi
+          if [ -n "$INPUT_VERSION_NAME" ]; then
+            APP_VER="$INPUT_VERSION_NAME"
+          fi
+          if [ -n "$INPUT_VERSION_CODE" ]; then
+            APP_CODE="$INPUT_VERSION_CODE"
+          fi
+
+          if ! [[ "$APP_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]]; then
+            echo "Invalid versionName: $APP_VER" >&2
+            exit 1
+          fi
+          if ! [[ "$APP_CODE" =~ ^[0-9]+$ ]]; then
+            echo "Invalid versionCode: $APP_CODE" >&2
+            exit 1
+          fi
+
+          echo "name=${APP_VER}" >> "$GITHUB_OUTPUT"
+          echo "code=${APP_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${APP_VER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: v${APP_VER} (versionCode=${APP_CODE})"
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Run lint, unit tests, Web cPanel ZIP build & Capacitor Android sync
+        run: npm run release:all
+
+      - name: Sync latest production dist into Capacitor Android wrapper
+        run: npm run build && npx cap sync android
+
+      - name: Decode Android upload keystore from GitHub Secrets (if configured)
+        id: keystore
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p android-release
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android-release/upload-keystore.jks
+          chmod 600 android-release/upload-keystore.jks
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android releases for Google Play (.aab) & Cafe Bazaar (.aab + .apk)
+        env:
+          ANDROID_VERSION_NAME: ${{ steps.version.outputs.name }}
+          ANDROID_VERSION_CODE: ${{ steps.version.outputs.code }}
+          ANDROID_KEYSTORE_PATH: ../android-release/upload-keystore.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x android/gradlew
+          ./android/gradlew -p android --no-daemon \
+            bundleGooglePlayRelease \
+            bundleCafeBazaarRelease \
+            assembleCafeBazaarRelease \
+            assembleCafeBazaarDebug
+
+      - name: Clean up temporary decoded keystore from runner
+        if: always()
+        run: rm -f android-release/upload-keystore.jks
+
+      - name: Stage versioned release assets & generate SHA-256 checksums
+        env:
+          APP_VER: ${{ steps.version.outputs.name }}
+          APP_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          mkdir -p release/github-assets
+
+          # Website cPanel public_html ZIP (canonical + versioned)
+          cp release/renoarman-web-release.zip "release/github-assets/renoarman-web-release.zip"
+          cp release/renoarman-web-release.zip "release/github-assets/renoarman-web-release-v${APP_VER}.zip"
+
+          # Google Play Android App Bundle (.aab)
+          cp android/app/build/outputs/bundle/googlePlayRelease/*.aab \
+            "release/github-assets/renoarman-google-play-v${APP_VER}.aab"
+
+          # Cafe Bazaar Android App Bundle (.aab) & Release APK (.apk)
+          cp android/app/build/outputs/bundle/cafeBazaarRelease/*.aab \
+            "release/github-assets/renoarman-cafe-bazaar-v${APP_VER}.aab"
+          cp android/app/build/outputs/apk/cafeBazaar/release/*.apk \
+            "release/github-assets/renoarman-cafe-bazaar-v${APP_VER}-release.apk"
+
+          # Direct-install Android APK for QA / phone testing
+          cp android/app/build/outputs/apk/cafeBazaar/debug/*.apk \
+            "release/github-assets/renoarman-v${APP_VER}-installable.apk"
+
+          # Android source project archive (ready for Android Studio)
+          if [ -f "release/renoarman-android-v${APP_VER}.zip" ]; then
+            cp "release/renoarman-android-v${APP_VER}.zip" \
+              "release/github-assets/renoarman-android-project-v${APP_VER}.zip"
+          fi
+
+          (cd release/github-assets && sha256sum * > "renoarman-v${APP_VER}-SHA256SUMS.txt")
+          ls -lh release/github-assets/
+
+      - name: Upload Website cPanel Release (.zip) workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: renoarman-web-release-v${{ steps.version.outputs.name }}
+          retention-days: 90
+          path: |
+            release/github-assets/renoarman-web-release.zip
+            release/github-assets/renoarman-web-release-v${{ steps.version.outputs.name }}.zip
+            release/github-assets/renoarman-v${{ steps.version.outputs.name }}-SHA256SUMS.txt
+
+      - name: Upload Google Play Bundle (.aab) workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: renoarman-google-play-v${{ steps.version.outputs.name }}-aab
+          retention-days: 90
+          path: |
+            release/github-assets/renoarman-google-play-v${{ steps.version.outputs.name }}.aab
+            release/github-assets/renoarman-v${{ steps.version.outputs.name }}-SHA256SUMS.txt
+
+      - name: Upload Cafe Bazaar Bundle & APKs (.aab + .apk) workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: renoarman-cafe-bazaar-v${{ steps.version.outputs.name }}-apk-aab
+          retention-days: 90
+          path: |
+            release/github-assets/renoarman-cafe-bazaar-v${{ steps.version.outputs.name }}.aab
+            release/github-assets/renoarman-cafe-bazaar-v${{ steps.version.outputs.name }}-release.apk
+            release/github-assets/renoarman-v${{ steps.version.outputs.name }}-installable.apk
+            release/github-assets/renoarman-v${{ steps.version.outputs.name }}-SHA256SUMS.txt
+
+      - name: Publish or update GitHub Release with all Web & Android artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VER: ${{ steps.version.outputs.name }}
+          APP_CODE: ${{ steps.version.outputs.code }}
+          TAG: ${{ steps.version.outputs.tag }}
+          IS_SIGNED: ${{ steps.keystore.outputs.signed || 'false' }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          if [ "$IS_SIGNED" = "true" ]; then
+            SIGN_STATUS="Signed with repository upload keystore (store-ready for Google Play & Cafe Bazaar)"
+          else
+            SIGN_STATUS="Unsigned store release (.aab / -release.apk) + ready-to-install QA APK (-installable.apk). Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in GitHub Secrets for signed store uploads."
+          fi
+
+          cat > /tmp/release-notes.md <<EOF
+          ## RENOARMAN (رنوآرمان) — Release ${TAG}
+
+          - **Version Name:** \`${APP_VER}\`
+          - **Android versionCode:** \`${APP_CODE}\`
+          - **Package ID:** \`com.renoarman.store\`
+          - **Commit:** \`${COMMIT_SHA}\`
+          - **Android Signing:** ${SIGN_STATUS}
+
+          ### Downloadable Release Artifacts
+          | Target | File | Usage |
+          | --- | --- | --- |
+          | **Website (cPanel)** | \`renoarman-web-release.zip\` / \`renoarman-web-release-${TAG}.zip\` | Extract directly into cPanel \`public_html/\` |
+          | **Google Play** | \`renoarman-google-play-${TAG}.aab\` | Upload to Google Play Console -> Production / Testing |
+          | **Cafe Bazaar (AAB)** | \`renoarman-cafe-bazaar-${TAG}.aab\` | Upload to Cafe Bazaar Developer Panel (Pishkhan) |
+          | **Cafe Bazaar (APK)** | \`renoarman-cafe-bazaar-${TAG}-release.apk\` | Alternative Cafe Bazaar release APK |
+          | **Direct Android Test** | \`renoarman-${TAG}-installable.apk\` | Direct install on Android phones for QA |
+          | **Checksums** | \`renoarman-${TAG}-SHA256SUMS.txt\` | Verify SHA-256 integrity of every artifact |
+
+          ### cPanel (\`public_html\`) Upload Steps
+          1. Download \`renoarman-web-release.zip\` from this release.
+          2. Open **cPanel -> File Manager -> \`public_html\`**, upload and click **Extract**.
+          3. On first setup only: import \`database/schema.sql\` via **phpMyAdmin**, configure server env vars (\`RENOARMAN_DB_*\`, \`RENOARMAN_AUTH_SECRET\`), and remove \`database/\` from \`public_html\`.
+          4. Verify \`https://renoarman.ir/\`, \`https://renoarman.ir/admin\`, \`/api/parts/list.php\`, and \`/.well-known/assetlinks.json\`.
+
+          ### Cafe Bazaar & Google Play Upload Steps
+          - **Google Play Console:** Upload \`renoarman-google-play-${TAG}.aab\` under **Release -> Production** (or Closed/Internal Testing) after ensuring \`versionCode\` (\`${APP_CODE}\`) is higher than the previous store release.
+          - **Cafe Bazaar Pishkhan:** Upload \`renoarman-cafe-bazaar-${TAG}.aab\` (or \`renoarman-cafe-bazaar-${TAG}-release.apk\`) under your app's **New Release** screen with matching \`com.renoarman.store\` signing key.
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/github-assets/* --clobber
+            gh release edit "$TAG" --title "Renoarman ${TAG} (Web + Google Play & Cafe Bazaar)" --notes-file /tmp/release-notes.md
+          else
+            gh release create "$TAG" release/github-assets/* \
+              --title "Renoarman ${TAG} (Web + Google Play & Cafe Bazaar)" \
+              --notes-file /tmp/release-notes.md
+          fi
+
+      - name: Auto-Deploy Website to cPanel via FTP (optional)
+        if: >-
+          (github.event_name != 'workflow_dispatch' || github.event.inputs.deploy_cpanel == 'true') &&
+          secrets.CPANEL_FTP_SERVER != '' &&
+          secrets.CPANEL_FTP_USERNAME != '' &&
+          secrets.CPANEL_FTP_PASSWORD != ''
+        env:
+          FTP_SERVER: ${{ secrets.CPANEL_FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.CPANEL_FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.CPANEL_FTP_PASSWORD }}
+          FTP_DIR: ${{ secrets.CPANEL_FTP_DIR || '/public_html/' }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp unzip
+          mkdir -p /tmp/cpanel-stage
+          unzip -q -o release/github-assets/renoarman-web-release.zip -d /tmp/cpanel-stage
+          lftp -u "$FTP_USERNAME","$FTP_PASSWORD" "$FTP_SERVER" <<EOF
+          set ssl:verify-certificate no
+          set ftp:ssl-allow true
+          mirror -R --parallel=4 --verbose /tmp/cpanel-stage "$FTP_DIR"
+          bye
+          EOF

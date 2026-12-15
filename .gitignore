@@ -1,14 +1,54 @@
+# Dependencies
 node_modules/
+
+# Build & Release Outputs (published via GitHub Releases, never committed raw)
 build/
 dist/
+dev-dist/
 release/
 coverage/
-.DS_Store
-*.log
-.env*
+android/build/
+android/app/build/
+android/.gradle/
+android/capacitor-cordova-android-plugins/build/
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+
+# Environment Secrets & Server Credentials (NEVER commit)
+.env
+.env.*
 !.env.example
+cpanel.env
+database/cpanel.env
+!database/cpanel.env.example
+
+# Android Signing Secrets & Local Machine Paths (NEVER commit)
 keystore.properties
 android/keystore.properties
+android-release/keystore.properties
+local.properties
+android/local.properties
 *.jks
 *.keystore
+*.p12
+*.pem
+*.key
+google-services.json
+android/app/google-services.json
 
+# Compiled Binary Artifacts (downloaded from GitHub Releases)
+*.apk
+*.aab
+
+# IDE, OS, Logs & Automated Verification Scratch
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+.idea/
+.vscode/
+.playwright-cli/
+.aistudio/
+captures/
+bun.lock

@@ -10,6 +10,8 @@ def releaseStoreFile = System.getenv("ANDROID_KEYSTORE_PATH") ?: keystoreProps.g
 def releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: keystoreProps.getProperty("storePassword")
 def releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: keystoreProps.getProperty("keyAlias")
 def releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword")
+def resolvedVersionCode = (System.getenv("ANDROID_VERSION_CODE") ?: "100001").toInteger()
+def resolvedVersionName = System.getenv("ANDROID_VERSION_NAME") ?: "10.0.1"
 
 android {
     namespace "com.renoarman.store"
@@ -19,8 +21,8 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         // Increment versionCode on EVERY Google Play & Cafe Bazaar release (10.0.1 -> 100001)
-        versionCode 100001
-        versionName "10.0.1"
+        versionCode resolvedVersionCode
+        versionName resolvedVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

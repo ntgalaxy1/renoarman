@@ -4,7 +4,7 @@
  *
  * Generates release/renoarman-github.zip containing the complete, clean
  * source repository ready to upload/extract directly into the `renoarman`
- * GitHub repository (including .github/workflows/android-release.yml,
+ * GitHub repository (including .github/workflows/release.yml,
  * Capacitor android/ wrapper, PHP api/, database/, src/, public/ WebP assets).
  *
  * Strictly excludes node_modules/, dist/, dev-dist/, release/, .git/,
@@ -105,7 +105,7 @@ function createZipArchive(entries, outPath) {
     centralHeader.writeUInt32LE(payload.length, 20);
     centralHeader.writeUInt32LE(rawData.length, 24);
     centralHeader.writeUInt16LE(nameBuf.length, 28);
-    if (entry.zipRel.endsWith('/gradlew') || entry.zipRel === 'gradlew') {
+    if (entry.zipRel.endsWith('/gradlew') || entry.zipRel === 'gradlew' || entry.zipRel.endsWith('.sh')) {
       centralHeader.writeUInt32LE((0o100755 << 16) >>> 0, 38);
     } else {
       centralHeader.writeUInt32LE((0o100644 << 16) >>> 0, 38);
