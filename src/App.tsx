@@ -1,14 +1,20 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AdminLogRecord,
   AdminPagination,
+  AdminUserDirectoryRecord,
   AppRoute,
+  BulkPricingRule,
   CartItem,
+  CategoryRecord,
   CheckoutSubmissionInput,
   CustomerAccount,
   CustomerOrder,
   Language,
   OrderStatus,
   PartCategoryId,
+  PaymentRecord,
+  PaymentVerificationStatus,
   ProfileUpdateInput,
   RegistrationInput,
   RenaultModelId,
@@ -16,10 +22,10 @@ import {
   SparePart,
   SupplierInquiryRecord,
   SupplierStatus,
+  SvgDiagramType,
 } from './types/store';
 import {
   HERO_IMAGE_URL,
-  PART_CATEGORIES,
   RENAULT_MODELS,
 } from './data/renaultParts';
 import { TRANSLATIONS } from './data/translations';
@@ -32,6 +38,7 @@ import {
 } from './utils/storeLogic';
 import { Header, RenaultDiamond3D } from './components/Header';
 import { CatalogSection } from './components/CatalogSection';
+import { StudioCategoryVisual } from './components/admin/AdminCategoriesTab';
 import type { AuthTab } from './components/AuthAccountModal';
 import { FooterAndInfoModals, FooterModalId } from './components/FooterAndInfoModals';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
@@ -41,6 +48,7 @@ import {
   API_CONFIG,
   apiService,
   getAdminAuthToken,
+  readLocalCategories,
   readStoredCatalog,
   resetStoredCatalog,
   setAuthToken,
@@ -133,8 +141,10 @@ export default function App() {
     }
   }, [lang, dir]);
 
-  // Persistent Live Catalog & Admin State (shared between /admin CRUD and storefront)
+  // Persistent Live Catalog, Dynamic Categories & Admin State (shared between /admin CRUD and storefront)
   const [catalog, setCatalog] = useState<SparePart[]>(() => readStoredCatalog());
+  const [categories, setCategories] = useState<CategoryRecord[]>(() => readLocalCategories());
+
   const [allOrders, setAllOrders] = useState<CustomerOrder[]>(() => apiService.listAllOrders());
   const [ordersPagination, setOrdersPagination] = useState<AdminPagination>({
     totalItems: 1,
@@ -145,7 +155,33 @@ export default function App() {
     hasPrevPage: false,
   });
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus | 'all'>('all');
+  const [ordersSearch, setOrdersSearch] = useState('');
   const [adminOrdersPage, setAdminOrdersPage] = useState(1);
+
+  const [adminUsers, setAdminUsers] = useState<AdminUserDirectoryRecord[]>([]);
+  const [usersPagination, setUsersPagination] = useState<AdminPagination>({
+    totalItems: 0,
+    totalPages: 1,
+    currentPage: 1,
+    perPage: 20,
+    hasNextPage: false,
+    hasPrevPage: false,
+  });
+  const [usersSearch, setUsersSearch] = useState('');
+  const [adminUsersPage, setAdminUsersPage] = useState(1);
+
+  const [adminPayments, setAdminPayments] = useState<PaymentRecord[]>([]);
+  const [paymentsStatusFilter, setPaymentsStatusFilter] = useState<PaymentVerificationStatus | 'all'>('all');
+  const [paymentsSearch, setPaymentsSearch] = useState('');
+  const [paymentsSummary, setPaymentsSummary] = useState({
+    verifiedRevenueToman: 0,
+    verifiedRevenueUsd: 0,
+    pendingCount: 0,
+    approvedCount: 0,
+  });
+
+  const [adminLogs, setAdminLogs] = useState<AdminLogRecord[]>([]);
+  const [logsEntityFilter, setLogsEntityFilter] = useState<string>('all');
 
   const [allSuppliers, setAllSuppliers] = useState<SupplierInquiryRecord[]>(() =>
     apiService.listSupplierInquiries()
@@ -165,7 +201,30 @@ export default function App() {
   const [adminAuthRequired, setAdminAuthRequired] = useState<boolean>(
     () => API_CONFIG.USE_LIVE_API && !getAdminAuthToken()
   );
+  const [needsAdminSetup, setNeedsAdminSetup] = useState<boolean>(false);
   const [adminEmail, setAdminEmail] = useState<string | null>(null);
+
+  // Sync live public categories for the customer storefront
+  useEffect(() => {
+    let active = true;
+    apiService.listPublicCategories(lang).then((list) => {
+      if (active && list.length > 0) {
+        setCategories(list);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [lang, appRoute]);
+
+  // Check whether first-run admin setup is required on live PHP server
+  useEffect(() => {
+    if (appRoute === 'admin' && API_CONFIG.USE_LIVE_API && adminAuthRequired) {
+      apiService.adminCheckSetupStatus(lang).then((status) => {
+        setNeedsAdminSetup(status.needsSetup);
+      });
+    }
+  }, [appRoute, adminAuthRequired, lang]);
 
   const refreshAdminData = useCallback(
     async (
@@ -176,25 +235,59 @@ export default function App() {
     ) => {
       setAdminLoading(true);
       try {
-        const [partsRes, ordersRes, suppliersRes] = await Promise.all([
-          apiService.adminListParts({ page: 1, limit: 100, includeInactive: false }, lang),
-          apiService.adminListOrders({ page: orderPage, limit: 20, status: orderStatus }, lang),
-          apiService.adminListSuppliers(
-            { page: supplierPage, limit: 20, status: supplierStatus },
-            lang
-          ),
-        ]);
+        const [partsRes, catsRes, ordersRes, usersRes, paymentsRes, logsRes, suppliersRes] =
+          await Promise.all([
+            apiService.adminListParts({ page: 1, limit: 100, includeInactive: false }, lang),
+            apiService.adminListCategories(lang),
+            apiService.adminListOrders(
+              { page: orderPage, limit: 20, status: orderStatus, q: ordersSearch },
+              lang
+            ),
+            apiService.adminListUsers(
+              { page: adminUsersPage, limit: 20, q: usersSearch },
+              lang
+            ),
+            apiService.adminListPayments(
+              { page: 1, limit: 50, status: paymentsStatusFilter, q: paymentsSearch },
+              lang
+            ),
+            apiService.adminListLogs({ page: 1, limit: 50, entityType: logsEntityFilter }, lang),
+            apiService.adminListSuppliers(
+              { page: supplierPage, limit: 20, status: supplierStatus },
+              lang
+            ),
+          ]);
 
-        if (partsRes.unauthorized || ordersRes.unauthorized || suppliersRes.unauthorized) {
+        if (
+          partsRes.unauthorized ||
+          catsRes.unauthorized ||
+          ordersRes.unauthorized ||
+          usersRes.unauthorized ||
+          paymentsRes.unauthorized ||
+          logsRes.unauthorized ||
+          suppliersRes.unauthorized
+        ) {
           setAdminAuthRequired(true);
           return;
         }
 
         setAdminAuthRequired(false);
         if (partsRes.ok) setCatalog(partsRes.items);
+        if (catsRes.ok) setCategories(catsRes.categories);
         if (ordersRes.ok) {
           setAllOrders(ordersRes.orders);
           setOrdersPagination(ordersRes.pagination);
+        }
+        if (usersRes.ok) {
+          setAdminUsers(usersRes.users);
+          setUsersPagination(usersRes.pagination);
+        }
+        if (paymentsRes.ok) {
+          setAdminPayments(paymentsRes.payments);
+          setPaymentsSummary(paymentsRes.summary);
+        }
+        if (logsRes.ok) {
+          setAdminLogs(logsRes.logs);
         }
         if (suppliersRes.ok) {
           setAllSuppliers(suppliersRes.suppliers);
@@ -204,7 +297,19 @@ export default function App() {
         setAdminLoading(false);
       }
     },
-    [orderStatusFilter, adminOrdersPage, supplierStatusFilter, adminSuppliersPage, lang]
+    [
+      orderStatusFilter,
+      adminOrdersPage,
+      ordersSearch,
+      adminUsersPage,
+      usersSearch,
+      paymentsStatusFilter,
+      paymentsSearch,
+      logsEntityFilter,
+      supplierStatusFilter,
+      adminSuppliersPage,
+      lang,
+    ]
   );
 
   // Sync admin datasets whenever route switches to /admin or filters/pages change
@@ -483,9 +588,41 @@ export default function App() {
     if (res.ok) {
       setAdminEmail(res.email || 'admin@renoarman.com');
       setAdminAuthRequired(false);
+      setNeedsAdminSetup(false);
       await refreshAdminData();
     }
     return { ok: res.ok, error: res.error };
+  };
+
+  const handleAdminSetup = async (input: {
+    email: string;
+    fullName: string;
+    password: string;
+    confirmPassword: string;
+  }) => {
+    const res = await apiService.adminSetupAccount(input, lang);
+    if (res.ok) {
+      setAdminEmail(res.email || input.email);
+      setAdminAuthRequired(false);
+      setNeedsAdminSetup(false);
+      await refreshAdminData();
+    }
+    return res;
+  };
+
+  const handleChangeAdminPassword = async (input: {
+    currentPassword: string;
+    newPassword: string;
+    confirmPassword: string;
+  }) => {
+    const res = await apiService.adminChangePassword(input, lang);
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+    }
+    if (res.ok) {
+      await refreshAdminData();
+    }
+    return res;
   };
 
   const handleAdminLogout = () => {
@@ -508,6 +645,7 @@ export default function App() {
       } else if (res.part) {
         setCatalog((prev) => upsertSparePart(prev, res.part!));
       }
+      await refreshAdminData();
     }
     return res;
   };
@@ -524,6 +662,7 @@ export default function App() {
       } else if (res.part) {
         setCatalog((prev) => upsertSparePart(prev, res.part!));
       }
+      await refreshAdminData();
     }
     return res;
   };
@@ -540,13 +679,14 @@ export default function App() {
       } else {
         setCatalog((prev) => deleteSparePartById(prev, part.id));
       }
+      await refreshAdminData();
     }
     return res;
   };
 
   const handleUpdateCatalogPriceStock = async (
     part: SparePart,
-    updates: { priceUsd?: number; priceToman?: number; stockCount?: number }
+    updates: { priceUsd?: number; priceToman?: number; stockCount?: number; callForPrice?: boolean }
   ) => {
     const res = await apiService.adminPatchPartPricingAndStock(part, updates, lang);
     if (res.unauthorized) {
@@ -563,13 +703,78 @@ export default function App() {
     return res;
   };
 
+  const handleBulkUpdatePricing = async (rule: BulkPricingRule) => {
+    const res = await apiService.adminBulkUpdatePricing(rule, lang);
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+      return res;
+    }
+    if (res.ok) {
+      if (res.catalog) {
+        setCatalog(res.catalog);
+      }
+      await refreshAdminData();
+    }
+    return res;
+  };
+
   const handleResetCatalog = () => {
     const fresh = resetStoredCatalog();
     setCatalog(fresh);
   };
 
-  const handleUpdateOrderStatus = async (order: CustomerOrder, status: OrderStatus) => {
-    const res = await apiService.adminUpdateOrderStatus(order, status, lang);
+  const handleSaveCategory = async (cat: {
+    id?: number;
+    slug: string;
+    name: { fa: string; tr: string; en: string };
+    imageWebp?: string | null;
+    accentIcon: SvgDiagramType;
+    sortOrder: number;
+    isActive: boolean;
+  }) => {
+    const res = await apiService.adminSaveCategory(cat, lang);
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+      return res;
+    }
+    if (res.ok) {
+      if (res.categories) {
+        setCategories(res.categories);
+      }
+      await refreshAdminData();
+    }
+    return res;
+  };
+
+  const handleDeleteCategory = async (id: number) => {
+    const res = await apiService.adminDeleteCategory(id, lang);
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+      return res;
+    }
+    if (res.ok) {
+      if (res.categories) {
+        setCategories(res.categories);
+      }
+      await refreshAdminData();
+    }
+    return res;
+  };
+
+  const handleUploadWebp = async (file: File, kind: 'part' | 'category') => {
+    const res = await apiService.adminUploadWebp(file, kind, lang);
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+    }
+    return res;
+  };
+
+  const handleUpdateOrderStatus = async (
+    order: CustomerOrder,
+    status: OrderStatus,
+    trackingCode?: string
+  ) => {
+    const res = await apiService.adminUpdateOrderStatus(order, status, lang, trackingCode);
     if (res.unauthorized) {
       setAdminAuthRequired(true);
       return res;
@@ -578,10 +783,16 @@ export default function App() {
       setAllOrders((prev) =>
         prev.map((o) =>
           o.orderId === order.orderId
-            ? { ...o, status: res.status || status, updatedAt: res.updatedAt || o.updatedAt }
+            ? {
+                ...o,
+                status: res.status || status,
+                trackingCode: res.trackingCode !== undefined ? res.trackingCode : o.trackingCode,
+                updatedAt: res.updatedAt || o.updatedAt,
+              }
             : o
         )
       );
+      await refreshAdminData();
     }
     return res;
   };
@@ -589,6 +800,42 @@ export default function App() {
   const handleFilterAdminOrders = (status: OrderStatus | 'all', page: number) => {
     setOrderStatusFilter(status);
     setAdminOrdersPage(page);
+  };
+
+  const handleResetUserPassword = async (
+    user: AdminUserDirectoryRecord,
+    temporaryPassword: string
+  ) => {
+    const res = await apiService.adminResetUserPassword(
+      user.id,
+      user.email,
+      temporaryPassword,
+      lang
+    );
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+      return res;
+    }
+    if (res.ok) {
+      await refreshAdminData();
+    }
+    return res;
+  };
+
+  const handleVerifyPayment = async (
+    paymentId: number,
+    action: 'approve' | 'reject',
+    notes: string
+  ) => {
+    const res = await apiService.adminVerifyPayment(paymentId, action, notes, lang);
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+      return res;
+    }
+    if (res.ok) {
+      await refreshAdminData();
+    }
+    return res;
   };
 
   const handleUpdateSupplierStatus = async (
@@ -773,14 +1020,26 @@ export default function App() {
           lang={lang}
           onSelectLang={setLang}
           catalog={catalog}
+          categories={categories}
           orders={allOrders}
           ordersPagination={ordersPagination}
           orderStatusFilter={orderStatusFilter}
+          ordersSearch={ordersSearch}
+          users={adminUsers}
+          usersPagination={usersPagination}
+          usersSearch={usersSearch}
+          payments={adminPayments}
+          paymentsStatusFilter={paymentsStatusFilter}
+          paymentsSearch={paymentsSearch}
+          paymentsSummary={paymentsSummary}
+          logs={adminLogs}
+          logsEntityFilter={logsEntityFilter}
           suppliers={allSuppliers}
           suppliersPagination={suppliersPagination}
           supplierStatusFilter={supplierStatusFilter}
           isLoadingData={adminLoading}
           isAdminAuthRequired={adminAuthRequired}
+          needsAdminSetup={needsAdminSetup}
           adminEmail={adminEmail}
           fontComboMode={fontComboMode}
           latinFontMode={latinFontMode}
@@ -788,15 +1047,35 @@ export default function App() {
           loadedIranSansName={loadedIranSansName}
           onNavigateStorefront={() => navigateTo('/')}
           onAdminLogin={handleAdminLogin}
+          onAdminSetup={handleAdminSetup}
+          onChangeAdminPassword={handleChangeAdminPassword}
           onAdminLogout={handleAdminLogout}
           onRefreshAdminData={() => refreshAdminData()}
           onCreatePart={handleAdminCreatePart}
           onUpdatePart={handleAdminUpdatePart}
           onDeletePart={handleAdminDeletePart}
           onUpdatePriceStock={handleUpdateCatalogPriceStock}
+          onBulkUpdatePricing={handleBulkUpdatePricing}
           onResetCatalog={handleResetCatalog}
+          onSaveCategory={handleSaveCategory}
+          onDeleteCategory={handleDeleteCategory}
+          onUploadWebp={handleUploadWebp}
           onUpdateOrderStatus={handleUpdateOrderStatus}
           onFilterOrders={handleFilterAdminOrders}
+          onSearchOrders={(q) => {
+            setOrdersSearch(q);
+            setAdminOrdersPage(1);
+          }}
+          onSearchUsers={(q) => {
+            setUsersSearch(q);
+            setAdminUsersPage(1);
+          }}
+          onPageUsers={(page) => setAdminUsersPage(page)}
+          onResetUserPassword={handleResetUserPassword}
+          onFilterPaymentsStatus={setPaymentsStatusFilter}
+          onSearchPayments={setPaymentsSearch}
+          onVerifyPayment={handleVerifyPayment}
+          onFilterLogsEntity={setLogsEntityFilter}
           onUpdateSupplierStatus={handleUpdateSupplierStatus}
           onFilterSuppliers={handleFilterAdminSuppliers}
           onChangeFontComboMode={setFontComboMode}
@@ -950,8 +1229,7 @@ export default function App() {
             </div>
 
             {/* ================================================================
-                CATEGORY FILTERING DOCK (8 Tactile 3D Category Tiles)
-                همه دسته‌ها | سیستم تهویه | گیربکس | بدنه و کابین | موتوری | برقی | جلوبندی | سیستم ترمز
+                LIVE DYNAMIC CATEGORY FILTERING DOCK (Synced with /admin Categories)
                 ================================================================ */}
             <div
               id="categories-dock-section"
@@ -962,46 +1240,69 @@ export default function App() {
                 aria-label={t.filterCategoryLabel}
                 className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 sm:gap-3.5 min-w-0"
               >
-                {PART_CATEGORIES.map((cat) => {
-                  const isActive = selectedCategory === cat.id;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedCategory(cat.id);
-                      }}
-                      aria-pressed={isActive}
-                      className={`group relative rounded-2xl p-2.5 sm:p-3 flex flex-col items-center justify-between min-h-[128px] sm:min-h-[142px] cursor-pointer select-none min-w-0 ${
-                        isActive ? 'cat-tile-3d-gold' : 'cat-tile-3d-dark'
-                      }`}
-                    >
-                      <div className="w-full flex-1 flex items-center justify-center overflow-hidden rounded-xl py-1">
-                        {cat.id === 'all' ? (
-                          <RenaultDiamond3D className="w-13 h-15 sm:w-15 sm:h-18 drop-shadow-[0_6px_12px_rgba(0,0,0,0.45)] transition-transform duration-200 group-hover:scale-105" />
-                        ) : (
-                          <img
-                            src={cat.iconUrl}
-                            alt={cat.name[lang]}
-                            width={160}
-                            height={160}
-                            loading="lazy"
-                            decoding="async"
-                            className="w-20 h-16 sm:w-24 sm:h-20 object-contain rounded-lg drop-shadow-[0_6px_10px_rgba(0,0,0,0.65)] transition-transform duration-200 group-hover:scale-105"
-                          />
-                        )}
-                      </div>
+                {/* All Categories Reset Tile */}
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory('all')}
+                  aria-pressed={selectedCategory === 'all'}
+                  className={`group relative rounded-2xl p-2.5 sm:p-3 flex flex-col items-center justify-between min-h-[128px] sm:min-h-[142px] cursor-pointer select-none min-w-0 ${
+                    selectedCategory === 'all' ? 'cat-tile-3d-gold' : 'cat-tile-3d-dark'
+                  }`}
+                >
+                  <div className="w-full flex-1 flex items-center justify-center overflow-hidden rounded-xl py-1">
+                    <RenaultDiamond3D className="w-13 h-15 sm:w-15 sm:h-18 drop-shadow-[0_6px_12px_rgba(0,0,0,0.45)] transition-transform duration-200 group-hover:scale-105" />
+                  </div>
+                  <span
+                    className={`mt-1.5 text-xs sm:text-[13px] font-extrabold tracking-tight text-center leading-tight ${
+                      selectedCategory === 'all'
+                        ? 'text-[#0D0D0D]'
+                        : 'text-[#FFFFFF] group-hover:text-[#F7C300]'
+                    }`}
+                  >
+                    {lang === 'fa'
+                      ? 'همه دسته‌ها'
+                      : lang === 'tr'
+                      ? 'Tüm Kategoriler'
+                      : 'All Categories'}
+                  </span>
+                </button>
 
-                      <span
-                        className={`mt-1.5 text-xs sm:text-[13px] font-extrabold tracking-tight text-center leading-tight ${
-                          isActive ? 'text-[#0D0D0D]' : 'text-[#FFFFFF] group-hover:text-[#F7C300]'
+                {categories
+                  .filter((c) => c.isActive)
+                  .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id)
+                  .map((cat) => {
+                    const isActive = selectedCategory === cat.slug;
+                    return (
+                      <button
+                        key={cat.slug}
+                        type="button"
+                        onClick={() => setSelectedCategory(cat.slug)}
+                        aria-pressed={isActive}
+                        className={`group relative rounded-2xl p-2.5 sm:p-3 flex flex-col items-center justify-between min-h-[128px] sm:min-h-[142px] cursor-pointer select-none min-w-0 ${
+                          isActive ? 'cat-tile-3d-gold' : 'cat-tile-3d-dark'
                         }`}
                       >
-                        {cat.name[lang]}
-                      </span>
-                    </button>
-                  );
-                })}
+                        <div className="w-full flex-1 flex items-center justify-center overflow-hidden rounded-xl py-1">
+                          <div className="w-20 h-16 sm:w-24 sm:h-20 rounded-lg overflow-hidden drop-shadow-[0_6px_10px_rgba(0,0,0,0.65)] transition-transform duration-200 group-hover:scale-105">
+                            <StudioCategoryVisual
+                              imageWebp={cat.imageWebp}
+                              accentIcon={cat.accentIcon}
+                              alt={cat.name[lang]}
+                              className="w-full h-full"
+                            />
+                          </div>
+                        </div>
+
+                        <span
+                          className={`mt-1.5 text-xs sm:text-[13px] font-extrabold tracking-tight text-center leading-tight ${
+                            isActive ? 'text-[#0D0D0D]' : 'text-[#FFFFFF] group-hover:text-[#F7C300]'
+                          }`}
+                        >
+                          {cat.name[lang]}
+                        </span>
+                      </button>
+                    );
+                  })}
               </div>
             </div>
 
@@ -1288,8 +1589,8 @@ export default function App() {
       </main>
 
       {/* ====================================================================
-          COMPLETE RENO HADAF (Renohadaf) SHOWROOM FOOTER & INTERACTIVE INFO MODALS
-          (ارتباط با ما | راهنمای خرید از رنو هدف | خدمات مشتریان + Immutable Credit)
+          COMPLETE RENOARMAN (رنوآرمان) SHOWROOM FOOTER & INTERACTIVE INFO MODALS
+          (ارتباط با ما | راهنمای خرید از رنوآرمان | خدمات مشتریان + Immutable Credit)
           ==================================================================== */}
       <FooterAndInfoModals
         lang={lang}
@@ -1324,6 +1625,7 @@ export default function App() {
         <Suspense fallback={null}>
           <ProductDetailModal
             part={selectedPart}
+            categories={categories}
             lang={lang}
             t={t}
             onClose={() => setSelectedPart(null)}

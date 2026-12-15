@@ -60,26 +60,26 @@ jobs:
       - name: Rename store outputs with version v${{ steps.version.outputs.name }}
         run: |
           mkdir -p release/android-builds
-          cp android/app/build/outputs/bundle/googlePlayRelease/*.aab "release/android-builds/renohadaf-google-play-v${{ steps.version.outputs.name }}.aab"
-          cp android/app/build/outputs/bundle/cafeBazaarRelease/*.aab "release/android-builds/renohadaf-cafe-bazaar-v${{ steps.version.outputs.name }}.aab"
-          cp android/app/build/outputs/apk/cafeBazaar/release/*.apk "release/android-builds/renohadaf-cafe-bazaar-v${{ steps.version.outputs.name }}.apk"
+          cp android/app/build/outputs/bundle/googlePlayRelease/*.aab "release/android-builds/renoarman-google-play-v${{ steps.version.outputs.name }}.aab"
+          cp android/app/build/outputs/bundle/cafeBazaarRelease/*.aab "release/android-builds/renoarman-cafe-bazaar-v${{ steps.version.outputs.name }}.aab"
+          cp android/app/build/outputs/apk/cafeBazaar/release/*.apk "release/android-builds/renoarman-cafe-bazaar-v${{ steps.version.outputs.name }}.apk"
 
       - name: Upload cPanel Website Release (.zip)
         uses: actions/upload-artifact@v4
         with:
-          name: renohadaf-web-release-v${{ steps.version.outputs.name }}
-          path: release/renohadaf-web-release.zip
+          name: renoarman-web-release-v${{ steps.version.outputs.name }}
+          path: release/renoarman-web-release.zip
 
       - name: Upload Google Play Bundle (.aab)
         uses: actions/upload-artifact@v4
         with:
-          name: renohadaf-google-play-v${{ steps.version.outputs.name }}-aab
-          path: release/android-builds/renohadaf-google-play-v${{ steps.version.outputs.name }}.aab
+          name: renoarman-google-play-v${{ steps.version.outputs.name }}-aab
+          path: release/android-builds/renoarman-google-play-v${{ steps.version.outputs.name }}.aab
 
       - name: Upload Cafe Bazaar Bundle & APK (.aab + .apk)
         uses: actions/upload-artifact@v4
         with:
-          name: renohadaf-cafe-bazaar-v${{ steps.version.outputs.name }}
+          name: renoarman-cafe-bazaar-v${{ steps.version.outputs.name }}
           path: |
-            release/android-builds/renohadaf-cafe-bazaar-v${{ steps.version.outputs.name }}.aab
-            release/android-builds/renohadaf-cafe-bazaar-v${{ steps.version.outputs.name }}.apk
+            release/android-builds/renoarman-cafe-bazaar-v${{ steps.version.outputs.name }}.aab
+            release/android-builds/renoarman-cafe-bazaar-v${{ steps.version.outputs.name }}.apk

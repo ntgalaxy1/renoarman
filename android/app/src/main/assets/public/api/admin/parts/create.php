@@ -33,7 +33,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 
 try {
     $pdo = getDbConnection();
-    requireAdminUser($pdo, $lang);
+    $admin = requireAdminUser($pdo, $lang);
 
     $validation = validateAdminCreatePartPayload($input, $lang);
     if (!$validation['ok']) {
@@ -89,12 +89,12 @@ try {
             slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
             name_fa, name_tr, name_en, desc_fa, desc_tr, desc_en,
             origin_fa, origin_tr, origin_en, specs_json,
-            price, price_toman, stock, featured_priority, image_webp, svg_diagram_type, is_active
+            price, price_toman, is_call_for_price, stock, featured_priority, image_webp, svg_diagram_type, is_active
          ) VALUES (
             :slug, :oem_code, :cross_ref_codes, :category, :renault_model, :engine_codes,
             :name_fa, :name_tr, :name_en, :desc_fa, :desc_tr, :desc_en,
             :origin_fa, :origin_tr, :origin_en, :specs_json,
-            :price, :price_toman, :stock, :featured_priority, :image_webp, :svg_diagram_type, :is_active
+            :price, :price_toman, :is_call_for_price, :stock, :featured_priority, :image_webp, :svg_diagram_type, :is_active
          )'
     );
 
@@ -120,6 +120,7 @@ try {
     } else {
         $insertStmt->bindValue(':price_toman', (int) $data['price_toman'], PDO::PARAM_INT);
     }
+    $insertStmt->bindValue(':is_call_for_price', (int) ($data['is_call_for_price'] ?? 0), PDO::PARAM_INT);
     $insertStmt->bindValue(':stock', (int) $data['stock'], PDO::PARAM_INT);
     $insertStmt->bindValue(':featured_priority', (int) $data['featured_priority'], PDO::PARAM_INT);
     if ($data['image_webp'] === null) {
@@ -137,7 +138,7 @@ try {
         'SELECT id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
                 name_fa, name_tr, name_en, desc_fa, desc_tr, desc_en,
                 origin_fa, origin_tr, origin_en, specs_json,
-                price, price_toman, stock, featured_priority, image_webp,
+                price, price_toman, is_call_for_price, stock, featured_priority, image_webp,
                 svg_diagram_type, is_active, created_at, updated_at
          FROM parts
          WHERE id = :id
@@ -148,6 +149,15 @@ try {
     $createdRow = $fetchStmt->fetch();
 
     $pdo->commit();
+
+    recordAdminLog(
+        $pdo,
+        (string) ($admin['email'] ?? 'admin@renoarman.com'),
+        'part_create',
+        'part',
+        (string) $createdId,
+        sprintf('Created part %s (%s)', (string) $data['oem_code'], (string) $data['name_en'])
+    );
 
     sendJson([
         'ok' => true,

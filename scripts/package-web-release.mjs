@@ -7,7 +7,7 @@
  *   node scripts/package-web-release.mjs --skip-build
  *
  * Produces:
- *   release/renohadaf-web-release.zip
+ *   release/renoarman-web-release.zip
  *
  * Strictly includes only production dist/ output, PHP api/, .htaccess,
  * .well-known/assetlinks.json, lightweight WebP/SVG/PNG assets, and
@@ -26,7 +26,7 @@ const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const DATABASE_DIR = path.join(ROOT_DIR, 'database');
 const RELEASE_DIR = path.join(ROOT_DIR, 'release');
 const STAGING_DIR = path.join(RELEASE_DIR, 'web-staging');
-const ZIP_PATH = path.join(RELEASE_DIR, 'renohadaf-web-release.zip');
+const ZIP_PATH = path.join(RELEASE_DIR, 'renoarman-web-release.zip');
 
 const FORBIDDEN_SEGMENTS = new Set([
   'node_modules',
@@ -136,10 +136,24 @@ function crc32(buf) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
+function getDosDateTime(date = new Date()) {
+  const year = Math.max(1980, date.getFullYear());
+  const dosTime =
+    ((date.getHours() & 0x1f) << 11) |
+    ((date.getMinutes() & 0x3f) << 5) |
+    ((date.getSeconds() >> 1) & 0x1f);
+  const dosDate =
+    (((year - 1980) & 0x7f) << 9) |
+    (((date.getMonth() + 1) & 0x0f) << 5) |
+    (date.getDate() & 0x1f);
+  return { dosTime, dosDate };
+}
+
 function createZipArchive(entries, outPath) {
   const localChunks = [];
   const centralChunks = [];
   let offset = 0;
+  const { dosTime, dosDate } = getDosDateTime();
 
   for (const entry of entries) {
     const nameBuf = Buffer.from(entry.rel, 'utf8');
@@ -155,8 +169,8 @@ function createZipArchive(entries, outPath) {
     localHeader.writeUInt16LE(20, 4); // Version needed
     localHeader.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
     localHeader.writeUInt16LE(method, 8);
-    localHeader.writeUInt16LE(0, 10); // Mod time
-    localHeader.writeUInt16LE(0, 12); // Mod date
+    localHeader.writeUInt16LE(dosTime, 10); // Mod time
+    localHeader.writeUInt16LE(dosDate, 12); // Mod date
     localHeader.writeUInt32LE(checksum, 14);
     localHeader.writeUInt32LE(payload.length, 18);
     localHeader.writeUInt32LE(rawData.length, 22);
@@ -167,12 +181,12 @@ function createZipArchive(entries, outPath) {
 
     const centralHeader = Buffer.alloc(46);
     centralHeader.writeUInt32LE(0x02014b50, 0); // Central directory signature
-    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE((3 << 8) | 20, 4); // UNIX version made by
     centralHeader.writeUInt16LE(20, 6);
     centralHeader.writeUInt16LE(0x0800, 8);
     centralHeader.writeUInt16LE(method, 10);
-    centralHeader.writeUInt16LE(0, 12);
-    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt16LE(dosTime, 12);
+    centralHeader.writeUInt16LE(dosDate, 14);
     centralHeader.writeUInt32LE(checksum, 16);
     centralHeader.writeUInt32LE(payload.length, 20);
     centralHeader.writeUInt32LE(rawData.length, 24);
@@ -181,7 +195,7 @@ function createZipArchive(entries, outPath) {
     centralHeader.writeUInt16LE(0, 32);
     centralHeader.writeUInt16LE(0, 34);
     centralHeader.writeUInt16LE(0, 36);
-    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE((0o100644 << 16) >>> 0, 38); // Explicit UNIX 0644 permissions
     centralHeader.writeUInt32LE(offset, 42);
 
     centralChunks.push(centralHeader, nameBuf);

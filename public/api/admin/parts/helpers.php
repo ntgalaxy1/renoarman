@@ -276,6 +276,8 @@ function formatAdminPartRow(array $row): array
         'price' => (float) $row['price'],
         'price_usd' => (float) $row['price'],
         'price_toman' => $priceToman,
+        'is_call_for_price' => (int) ($row['is_call_for_price'] ?? 0) === 1,
+        'call_for_price' => (int) ($row['is_call_for_price'] ?? 0) === 1,
         'stock_qty' => (int) $row['stock'],
         'stock_count' => (int) $row['stock'],
         'featured_priority' => (int) ($row['featured_priority'] ?? 100),
@@ -325,7 +327,7 @@ function validateAdminCreatePartPayload(array $input, string $lang): array
         $fieldErrors['renault_model'] = (string) $modelsRes['error'];
     }
 
-    $rawCategory = normalizeTextInput($input['category'] ?? '', 32);
+    $rawCategory = normalizeTextInput($input['category'] ?? '', 64);
     $category = normalizePartCategoryFilter($rawCategory);
     if (!is_string($category)) {
         $fieldErrors['category'] = trMsg(
@@ -403,6 +405,8 @@ function validateAdminCreatePartPayload(array $input, string $lang): array
 
     $featuredPriority = parseNonNegativeInt($input['featured_priority'] ?? 100, 65000) ?? 100;
     $isActive = array_key_exists('is_active', $input) ? (filter_var($input['is_active'], FILTER_VALIDATE_BOOL) ? 1 : 0) : 1;
+    $rawCallForPrice = $input['is_call_for_price'] ?? ($input['call_for_price'] ?? false);
+    $isCallForPrice = filter_var($rawCallForPrice, FILTER_VALIDATE_BOOL) ? 1 : 0;
 
     return [
         'ok' => true,
@@ -425,6 +429,7 @@ function validateAdminCreatePartPayload(array $input, string $lang): array
             'specs_json' => normalizeSpecsJsonInput($input['specs'] ?? ($input['specs_json'] ?? [])),
             'price' => $price,
             'price_toman' => $priceToman,
+            'is_call_for_price' => $isCallForPrice,
             'stock' => $stockQty,
             'featured_priority' => $featuredPriority,
             'image_webp' => is_string($imageWebp) ? $imageWebp : null,

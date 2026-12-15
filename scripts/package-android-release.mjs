@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * Automated Clean Android Project Release Packager — Renohadaf (رنو هدف)
+ * Automated Clean Android Project Release Packager — Renoarman (رنوآرمان)
  *
  * Syncs the latest production dist/ into Capacitor's android/ project and
- * generates release/renohadaf-android-release-project.zip ready to build
+ * generates release/renoarman-android-v<version>.zip ready to build
  * signed Google Play (.aab) and Cafe Bazaar (.aab / .apk) binaries via
  * Android Studio, local Gradle, or GitHub Actions.
  *
@@ -30,7 +30,7 @@ function readAndroidVersionName() {
 }
 
 const ANDROID_VERSION = readAndroidVersionName();
-const ZIP_PATH = path.join(RELEASE_DIR, `renohadaf-android-v${ANDROID_VERSION}.zip`);
+const ZIP_PATH = path.join(RELEASE_DIR, `renoarman-android-v${ANDROID_VERSION}.zip`);
 
 const EXCLUDED_DIRS = new Set([
   '.gradle',
@@ -160,6 +160,10 @@ function collectAndroidFiles(dir, prefix, entries) {
 function main() {
   const skipSync = process.argv.includes('--skip-sync');
   if (!skipSync) {
+    if (!fs.existsSync(path.join(ROOT_DIR, 'dist'))) {
+      console.log('[release:android:zip] Building production dist/ first...');
+      execSync('npm run build', { stdio: 'inherit', cwd: ROOT_DIR });
+    }
     console.log('[release:android:zip] Syncing latest production build into Capacitor android/...');
     execSync('npx cap sync android', { stdio: 'inherit', cwd: ROOT_DIR });
   }

@@ -46,16 +46,32 @@ if ($rawStatus !== '' && $rawStatus !== 'all') {
 }
 
 $pagination = parsePaginationParams($_GET, 20, 50);
+$q = normalizeTextInput($_GET['q'] ?? '', 120);
 
 try {
     $pdo = getDbConnection();
     requireAdminUser($pdo, $lang);
 
-    $whereSql = $statusFilter !== null ? 'o.status = :status_filter' : '1 = 1';
+    $clauses = [];
+    $bindings = [];
+    if ($statusFilter !== null) {
+        $clauses[] = 'o.status = :status_filter';
+        $bindings[':status_filter'] = $statusFilter;
+    }
+    if ($q !== '') {
+        $like = '%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $q) . '%';
+        $clauses[] = "(o.order_code LIKE :q_code ESCAPE '!' OR o.customer_name LIKE :q_name ESCAPE '!' OR o.customer_mobile LIKE :q_mob ESCAPE '!' OR o.customer_email LIKE :q_mail ESCAPE '!' OR COALESCE(o.tracking_code, '') LIKE :q_track ESCAPE '!')";
+        $bindings[':q_code'] = $like;
+        $bindings[':q_name'] = $like;
+        $bindings[':q_mob'] = $like;
+        $bindings[':q_mail'] = $like;
+        $bindings[':q_track'] = $like;
+    }
+    $whereSql = !empty($clauses) ? implode(' AND ', $clauses) : '1 = 1';
 
     $countStmt = $pdo->prepare("SELECT COUNT(*) FROM orders o WHERE {$whereSql}");
-    if ($statusFilter !== null) {
-        $countStmt->bindValue(':status_filter', $statusFilter, PDO::PARAM_STR);
+    foreach ($bindings as $ph => $val) {
+        $countStmt->bindValue($ph, $val, PDO::PARAM_STR);
     }
     $countStmt->execute();
     $totalItems = (int) $countStmt->fetchColumn();
@@ -75,6 +91,7 @@ try {
                 o.delivery_address,
                 o.delivery_method,
                 o.payment_method,
+                o.tracking_code,
                 o.subtotal,
                 o.shipping,
                 o.total,
@@ -87,8 +104,8 @@ try {
              ORDER BY o.created_at DESC, o.id DESC
              LIMIT :limit OFFSET :offset"
         );
-        if ($statusFilter !== null) {
-            $orderStmt->bindValue(':status_filter', $statusFilter, PDO::PARAM_STR);
+        foreach ($bindings as $ph => $val) {
+            $orderStmt->bindValue($ph, $val, PDO::PARAM_STR);
         }
         $orderStmt->bindValue(':limit', $pagination['per_page'], PDO::PARAM_INT);
         $orderStmt->bindValue(':offset', $pagination['offset'], PDO::PARAM_INT);
@@ -151,6 +168,7 @@ try {
                 'delivery_address' => (string) $row['delivery_address'],
                 'delivery_method' => (string) ($row['delivery_method'] ?: 'standard'),
                 'payment_method' => (string) ($row['payment_method'] ?: 'online'),
+                'tracking_code' => (string) ($row['tracking_code'] ?? ''),
                 'subtotal' => (float) $row['subtotal'],
                 'shipping' => (float) $row['shipping'],
                 'total_amount' => (float) $row['total'],

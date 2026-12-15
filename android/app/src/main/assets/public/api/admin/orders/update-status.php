@@ -58,14 +58,19 @@ if (!in_array($newStatus, RENOARMAN_ORDER_STATUSES, true)) {
     ], 422);
 }
 
+$hasTrackingCode = array_key_exists('tracking_code', $input) || array_key_exists('trackingCode', $input);
+$trackingCode = $hasTrackingCode
+    ? normalizeTextInput($input['tracking_code'] ?? ($input['trackingCode'] ?? ''), 80)
+    : null;
+
 try {
     $pdo = getDbConnection();
-    requireAdminUser($pdo, $lang);
+    $admin = requireAdminUser($pdo, $lang);
 
     $pdo->beginTransaction();
 
     $checkStmt = $pdo->prepare(
-        'SELECT id, order_code, status, updated_at
+        'SELECT id, order_code, status, tracking_code, updated_at
          FROM orders
          WHERE id = :id
          FOR UPDATE'
@@ -90,17 +95,33 @@ try {
 
     $previousStatus = (string) $order['status'];
 
-    $updateStmt = $pdo->prepare(
-        'UPDATE orders
-         SET status = :status
-         WHERE id = :id'
-    );
-    $updateStmt->bindValue(':status', $newStatus, PDO::PARAM_STR);
-    $updateStmt->bindValue(':id', $orderId, PDO::PARAM_INT);
-    $updateStmt->execute();
+    if ($hasTrackingCode) {
+        $updateStmt = $pdo->prepare(
+            'UPDATE orders
+             SET status = :status, tracking_code = :tracking_code
+             WHERE id = :id'
+        );
+        $updateStmt->bindValue(':status', $newStatus, PDO::PARAM_STR);
+        if ($trackingCode === '' || $trackingCode === null) {
+            $updateStmt->bindValue(':tracking_code', null, PDO::PARAM_NULL);
+        } else {
+            $updateStmt->bindValue(':tracking_code', $trackingCode, PDO::PARAM_STR);
+        }
+        $updateStmt->bindValue(':id', $orderId, PDO::PARAM_INT);
+        $updateStmt->execute();
+    } else {
+        $updateStmt = $pdo->prepare(
+            'UPDATE orders
+             SET status = :status
+             WHERE id = :id'
+        );
+        $updateStmt->bindValue(':status', $newStatus, PDO::PARAM_STR);
+        $updateStmt->bindValue(':id', $orderId, PDO::PARAM_INT);
+        $updateStmt->execute();
+    }
 
     $reloadStmt = $pdo->prepare(
-        'SELECT id, order_code, status, created_at, updated_at
+        'SELECT id, order_code, status, tracking_code, created_at, updated_at
          FROM orders
          WHERE id = :id
          LIMIT 1'
@@ -111,20 +132,36 @@ try {
 
     $pdo->commit();
 
+    recordAdminLog(
+        $pdo,
+        (string) ($admin['email'] ?? 'admin@renoarman.com'),
+        'order_status_update',
+        'order',
+        (string) $orderId,
+        sprintf(
+            'Order %s status %s -> %s%s',
+            (string) ($updated['order_code'] ?? $order['order_code']),
+            $previousStatus,
+            $newStatus,
+            !empty($updated['tracking_code']) ? (' (Tracking: ' . $updated['tracking_code'] . ')') : ''
+        )
+    );
+
     sendJson([
         'ok' => true,
         'success' => true,
         'message' => trMsg(
             $lang,
-            'وضعیت سفارش با موفقیت به‌روزرسانی شد.',
-            'Sipariş durumu başarıyla güncellendi.',
-            'Order status updated successfully.'
+            'وضعیت سفارش و کد رهگیری با موفقیت به‌روزرسانی شد.',
+            'Sipariş durumu ve kargo takip kodu başarıyla güncellendi.',
+            'Order status and tracking code updated successfully.'
         ),
         'order' => [
             'order_id' => (int) ($updated['id'] ?? $orderId),
             'order_number' => (string) ($updated['order_code'] ?? $order['order_code']),
             'previous_status' => $previousStatus,
             'status' => (string) ($updated['status'] ?? $newStatus),
+            'tracking_code' => (string) ($updated['tracking_code'] ?? ''),
             'created_at' => (string) ($updated['created_at'] ?? ''),
             'updated_at' => (string) ($updated['updated_at'] ?? gmdate('c')),
         ],

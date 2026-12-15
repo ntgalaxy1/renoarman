@@ -1,8 +1,8 @@
 {
-  "packageId": "com.renohadaf.store",
-  "host": "renohadaf.ir",
-  "name": "Renohadaf | رنو هدف — فروشگاه قطعات رنو",
-  "launcherName": "رنو هدف",
+  "packageId": "com.renoarman.store",
+  "host": "renoarman.com",
+  "name": "Renoarman | رنوآرمان — فروشگاه قطعات رنو",
+  "launcherName": "رنوآرمان",
   "display": "standalone",
   "themeColor": "#0D0D0D",
   "themeColorDark": "#0D0D0D",
@@ -13,13 +13,13 @@
   "backgroundColor": "#0D0D0D",
   "enableNotifications": false,
   "startUrl": "/",
-  "iconUrl": "https://renohadaf.ir/pwa-512x512.png",
-  "maskableIconUrl": "https://renohadaf.ir/pwa-maskable-512x512.png",
-  "monochromeIconUrl": "https://renohadaf.ir/pwa-192x192.png",
+  "iconUrl": "https://renoarman.com/pwa-512x512.png",
+  "maskableIconUrl": "https://renoarman.com/pwa-maskable-512x512.png",
+  "monochromeIconUrl": "https://renoarman.com/pwa-192x192.png",
   "splashScreenFadeOutDuration": 300,
   "signingKey": {
     "path": "./android-release/upload-keystore.jks",
-    "alias": "renohadaf-release"
+    "alias": "renoarman-release"
   },
   "appVersionName": "10.0.1",
   "appVersionCode": 100001,
@@ -28,17 +28,17 @@
       "name": "قطعات ۱۲ مدل رنو",
       "shortName": "۱۲ مدل رنو",
       "url": "/#models-filter-bar",
-      "chosenIconUrl": "https://renohadaf.ir/pwa-192x192.png"
+      "chosenIconUrl": "https://renoarman.com/pwa-192x192.png"
     },
     {
       "name": "کاتالوگ قطعات",
       "shortName": "کاتالوگ",
       "url": "/#catalog-section",
-      "chosenIconUrl": "https://renohadaf.ir/pwa-192x192.png"
+      "chosenIconUrl": "https://renoarman.com/pwa-192x192.png"
     }
   ],
   "generatorApp": "bubblewrap-cli",
-  "webManifestUrl": "https://renohadaf.ir/manifest.webmanifest",
+  "webManifestUrl": "https://renoarman.com/manifest.webmanifest",
   "fallbackType": "customtabs",
   "features": {},
   "alphaDependencies": {
@@ -47,7 +47,7 @@
   "enableSiteSettingsShortcut": true,
   "isChromeOSOnly": false,
   "isMetaQuest": false,
-  "fullScopeUrl": "https://renohadaf.ir/",
+  "fullScopeUrl": "https://renoarman.com/",
   "minSdkVersion": 23,
   "orientation": "portrait"
 }

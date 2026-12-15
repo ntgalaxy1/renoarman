@@ -1,8 +1,12 @@
 import {
+  AdminLogRecord,
   AdminPagination,
   AdminPartValidationResult,
+  AdminUserDirectoryRecord,
+  BulkPricingRule,
   CartItem,
   CatalogPageResult,
+  CategoryRecord,
   CheckoutSubmissionInput,
   CustomerAccount,
   CustomerOrder,
@@ -13,7 +17,10 @@ import {
   OrderStatus,
   PaginatedCatalogQuery,
   PartCategoryId,
+  PaymentLedgerMethod,
   PaymentMethod,
+  PaymentRecord,
+  PaymentVerificationStatus,
   ProfileUpdateInput,
   RegistrationInput,
   RenaultModelId,
@@ -43,6 +50,14 @@ import {
   validateResetPasswordInput,
   validateSupplierApplicationInput,
 } from '../utils/storeLogic';
+import {
+  applyBulkPricingRule,
+  DEFAULT_CATEGORIES,
+  DEFAULT_TOMAN_RATE,
+  sanitizeCategorySlug,
+  validateAdminPasswordChange,
+  validateTrackingCode,
+} from '../utils/adminLogic';
 import { catalogCache, invalidateCatalogCache } from '../utils/catalogCache';
 import { env } from '../config/env';
 
@@ -67,20 +82,54 @@ const pendingResetTokens = new Map<string, { code: string; expiresAt: number }>(
 const FALLBACK_STORAGE_KEYS = {
   ACCOUNTS: 'renoparts_accounts_v1',
   ORDERS: 'renoparts_orders_v1',
-  CATALOG: 'renohadaf_catalog_v1',
+  CATALOG: 'renoarman_catalog_v1',
   SUPPLIERS: 'renoparts_suppliers_v1',
+  CATEGORIES: 'renoarman_categories_v1',
+  PAYMENTS: 'renoarman_payments_v1',
+  LOGS: 'renoarman_admin_logs_v1',
 };
+
+const SEED_ACCOUNTS: CustomerAccount[] = [
+  {
+    id: '101',
+    fullName: 'امیر کریمی',
+    mobileNumber: '09124851120',
+    fullAddress: 'تهران، سعادت‌آباد، بلوار دریا، پلاک ۳۴، واحد ۶',
+    email: 'amir.karimi@renoarman.com',
+    role: 'customer',
+    createdAt: '2026-11-15T09:12:00.000Z',
+  },
+  {
+    id: '102',
+    fullName: 'مریم رضایی',
+    mobileNumber: '09126782240',
+    fullAddress: 'اصفهان، خیابان چهارباغ بالا، مجتمع پارسیان، واحد ۱۲',
+    email: 'maryam.rezaei@example.com',
+    role: 'customer',
+    createdAt: '2026-11-22T14:40:00.000Z',
+  },
+  {
+    id: '103',
+    fullName: 'Emre Yılmaz',
+    mobileNumber: '+905324418890',
+    fullAddress: 'Kadıköy, Bağdat Caddesi No: 148, İstanbul',
+    email: 'emre.yilmaz@example.com',
+    role: 'customer',
+    createdAt: '2026-11-26T11:05:00.000Z',
+  },
+];
 
 const SEED_ORDERS: CustomerOrder[] = [
   {
     orderDbId: 1001,
     orderId: 'RNP-842190',
-    customerEmail: 'amir.karimi@renohadaf.com',
+    customerEmail: 'amir.karimi@renoarman.com',
     customerName: 'امیر کریمی',
     customerMobile: '09124851120',
     deliveryAddress: 'تهران، سعادت‌آباد، بلوار دریا، پلاک ۳۴، واحد ۶',
     deliveryMethod: 'standard',
     paymentMethod: 'online',
+    trackingCode: 'TPX-88412903',
     items: [
       {
         partId: 'ren-130c17529r',
@@ -101,6 +150,94 @@ const SEED_ORDERS: CustomerOrder[] = [
     updatedAt: '2026-11-28T10:25:00.000Z',
     status: 'preparing',
   },
+  {
+    orderDbId: 1002,
+    orderId: 'RNP-842215',
+    customerEmail: 'maryam.rezaei@example.com',
+    customerName: 'مریم رضایی',
+    customerMobile: '09126782240',
+    deliveryAddress: 'اصفهان، خیابان چهارباغ بالا، مجتمع پارسیان، واحد ۱۲',
+    deliveryMethod: 'express',
+    paymentMethod: 'bank_transfer',
+    trackingCode: '',
+    items: [
+      {
+        partId: 'ren-402063149r',
+        oemCode: '402063149R',
+        title: {
+          fa: 'دیسک ترمز جلو خنک‌شونده اصلی ال۹۰ و ساندرو',
+          tr: 'Orijinal L90 & Sandero Ön Fren Diski',
+          en: 'Genuine L90 & Sandero Ventilated Front Brake Disc',
+        },
+        unitPriceUsd: 64,
+        quantity: 2,
+      },
+    ],
+    subtotalUsd: 128,
+    shippingUsd: 18,
+    totalUsd: 146,
+    createdAt: '2026-11-30T08:15:00.000Z',
+    updatedAt: '2026-11-30T08:15:00.000Z',
+    status: 'pending',
+  },
+];
+
+const SEED_PAYMENTS: PaymentRecord[] = [
+  {
+    id: 501,
+    orderId: 1002,
+    orderNumber: 'RNP-842215',
+    orderStatus: 'pending',
+    userId: 102,
+    referenceCode: 'PAY-20261130-881240',
+    trackingCode: 'CARD-99412855',
+    amountToman: 9490000,
+    amountUsd: 146,
+    paymentMethod: 'card_to_card',
+    receiptUrl: null,
+    payerName: 'مریم رضایی',
+    payerMobile: '09126782240',
+    payerEmail: 'maryam.rezaei@example.com',
+    status: 'pending',
+    verifiedBy: null,
+    verifiedAt: null,
+    notes: 'واریز کارت به کارت - در انتظار تایید مدیریت',
+    createdAt: '2026-11-30T08:20:00.000Z',
+  },
+  {
+    id: 500,
+    orderId: 1001,
+    orderNumber: 'RNP-842190',
+    orderStatus: 'preparing',
+    userId: 101,
+    referenceCode: 'PAY-20261128-731905',
+    trackingCode: 'SHP-44109822',
+    amountToman: 9750000,
+    amountUsd: 150,
+    paymentMethod: 'online_gateway',
+    receiptUrl: null,
+    payerName: 'امیر کریمی',
+    payerMobile: '09124851120',
+    payerEmail: 'amir.karimi@renoarman.com',
+    status: 'approved',
+    verifiedBy: 'admin@renoarman.com',
+    verifiedAt: '2026-11-28T10:30:00.000Z',
+    notes: 'تراکنش درگاه شاپرک تایید شد',
+    createdAt: '2026-11-28T10:26:00.000Z',
+  },
+];
+
+const SEED_LOGS: AdminLogRecord[] = [
+  {
+    id: 1,
+    adminEmail: 'admin@renoarman.com',
+    action: 'payment_approved',
+    entityType: 'payment',
+    entityId: '500',
+    summary: 'Payment PAY-20261128-731905 approved -> Order RNP-842190 confirmed',
+    ipAddress: '127.0.0.1',
+    createdAt: '2026-11-28T10:30:00.000Z',
+  },
 ];
 
 const SEED_SUPPLIERS: SupplierInquiryRecord[] = [
@@ -111,7 +248,7 @@ const SEED_SUPPLIERS: SupplierInquiryRecord[] = [
     companyName: 'بازرگانی قطعات اصلی پارس رنو',
     contactPerson: 'حسین رضایی',
     mobileNumber: '09123344556',
-    email: 'import@renohadaf.com',
+    email: 'import@renoarman.com',
     city: 'تهران',
     partCategories: ['engine', 'brakes', 'suspension'],
     notes: 'واردکننده مستقیم قطعات اصلی رنو مگان، تالیسمان و کولئوس از فرانسه',
@@ -187,13 +324,23 @@ let memoryFallbackAccounts: CustomerAccount[] | null = null;
 let memoryFallbackOrders: CustomerOrder[] | null = null;
 let memoryFallbackCatalog: SparePart[] | null = null;
 let memoryFallbackSuppliers: SupplierInquiryRecord[] | null = null;
+let memoryFallbackCategories: CategoryRecord[] | null = null;
+let memoryFallbackPayments: PaymentRecord[] | null = null;
+let memoryFallbackLogs: AdminLogRecord[] | null = null;
+const memoryUserPasswordUpdatedAt = new Map<string, string>();
+const memoryPreviewUploads = new Map<string, string>();
+
+export function resolveUploadedPreviewImage(url?: string | null): string | undefined {
+  if (!url) return undefined;
+  return memoryPreviewUploads.get(url) || url;
+}
 
 function readLocalAccounts(): CustomerAccount[] {
   try {
     const raw = localStorage.getItem(FALLBACK_STORAGE_KEYS.ACCOUNTS);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
+      if (Array.isArray(parsed) && parsed.length > 0) {
         memoryFallbackAccounts = parsed;
         return parsed;
       }
@@ -201,7 +348,9 @@ function readLocalAccounts(): CustomerAccount[] {
   } catch {
     // fallback to in-memory mirror when localStorage is unavailable
   }
-  return memoryFallbackAccounts ? [...memoryFallbackAccounts] : [];
+  return memoryFallbackAccounts && memoryFallbackAccounts.length > 0
+    ? [...memoryFallbackAccounts]
+    : [...SEED_ACCOUNTS];
 }
 
 function writeLocalAccounts(accounts: CustomerAccount[]): void {
@@ -307,6 +456,98 @@ function writeLocalSuppliers(list: SupplierInquiryRecord[]): void {
   }
 }
 
+export function readLocalCategories(): CategoryRecord[] {
+  try {
+    const raw = localStorage.getItem(FALLBACK_STORAGE_KEYS.CATEGORIES);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        memoryFallbackCategories = parsed;
+        return parsed;
+      }
+    }
+  } catch {
+    // fallback
+  }
+  return memoryFallbackCategories && memoryFallbackCategories.length > 0
+    ? [...memoryFallbackCategories]
+    : [...DEFAULT_CATEGORIES];
+}
+
+function writeLocalCategories(list: CategoryRecord[]): void {
+  memoryFallbackCategories = [...list];
+  try {
+    localStorage.setItem(FALLBACK_STORAGE_KEYS.CATEGORIES, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+function readLocalPayments(): PaymentRecord[] {
+  try {
+    const raw = localStorage.getItem(FALLBACK_STORAGE_KEYS.PAYMENTS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        memoryFallbackPayments = parsed;
+        return parsed;
+      }
+    }
+  } catch {
+    // fallback
+  }
+  return memoryFallbackPayments && memoryFallbackPayments.length > 0
+    ? [...memoryFallbackPayments]
+    : [...SEED_PAYMENTS];
+}
+
+function writeLocalPayments(list: PaymentRecord[]): void {
+  memoryFallbackPayments = [...list];
+  try {
+    localStorage.setItem(FALLBACK_STORAGE_KEYS.PAYMENTS, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+function readLocalLogs(): AdminLogRecord[] {
+  try {
+    const raw = localStorage.getItem(FALLBACK_STORAGE_KEYS.LOGS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        memoryFallbackLogs = parsed;
+        return parsed;
+      }
+    }
+  } catch {
+    // fallback
+  }
+  return memoryFallbackLogs ? [...memoryFallbackLogs] : [...SEED_LOGS];
+}
+
+function appendLocalAdminLog(action: string, entityType: string, entityId: string, summary: string, adminEmail = 'admin@renoarman.com'): void {
+  const existing = readLocalLogs();
+  const nextId = existing.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+  const entry: AdminLogRecord = {
+    id: nextId,
+    adminEmail,
+    action,
+    entityType,
+    entityId,
+    summary,
+    ipAddress: 'local-preview',
+    createdAt: new Date().toISOString(),
+  };
+  const next = [entry, ...existing].slice(0, 200);
+  memoryFallbackLogs = next;
+  try {
+    localStorage.setItem(FALLBACK_STORAGE_KEYS.LOGS, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}
+
 export interface ApiAuthResponse {
   ok: boolean;
   token?: string;
@@ -373,6 +614,8 @@ export interface BackendOrderRow {
   deliveryMethod?: string;
   payment_method?: string;
   paymentMethod?: string;
+  tracking_code?: string;
+  trackingCode?: string;
   items?: BackendOrderLineRow[];
   subtotal?: number;
   subtotalUsd?: number;
@@ -458,6 +701,7 @@ export function normalizeBackendOrder(raw: BackendOrderRow): CustomerOrder {
     deliveryAddress: String(raw.delivery_address ?? raw.deliveryAddress ?? ''),
     deliveryMethod,
     paymentMethod,
+    trackingCode: String(raw.tracking_code ?? raw.trackingCode ?? '').trim(),
     items,
     subtotalUsd: Number(raw.subtotal ?? raw.subtotalUsd ?? 0) || 0,
     shippingUsd: Number(raw.shipping ?? raw.shippingUsd ?? 0) || 0,
@@ -556,6 +800,9 @@ export interface BackendPartRow {
   priceUsd?: number;
   price_toman?: number | null;
   priceToman?: number | null;
+  is_call_for_price?: boolean | number;
+  call_for_price?: boolean | number;
+  callForPrice?: boolean;
   stock_qty?: number;
   stock_count?: number;
   stockCount?: number;
@@ -664,13 +911,12 @@ function toLocalizedText(
  * or a legacy trilingual camelCase row into the storefront SparePart model.
  */
 export function normalizeBackendPart(raw: BackendPartRow, activeLang: Language): SparePart {
-  const rawCategory = String(raw.category ?? 'engine').toLowerCase() as Exclude<
-    PartCategoryId,
-    'all'
-  >;
-  const category: Exclude<PartCategoryId, 'all'> = VALID_PART_CATEGORIES.has(rawCategory)
-    ? rawCategory
-    : 'engine';
+  const rawCategory = String(raw.category ?? 'engine').trim().toLowerCase();
+  const category =
+    VALID_PART_CATEGORIES.has(rawCategory as Exclude<PartCategoryId, 'all'>) ||
+    (rawCategory !== 'all' && /^[a-z0-9][a-z0-9_-]{1,62}$/.test(rawCategory))
+      ? rawCategory
+      : 'engine';
 
   const rawModels = Array.isArray(raw.compatible_models)
     ? raw.compatible_models
@@ -763,6 +1009,7 @@ export function normalizeBackendPart(raw: BackendPartRow, activeLang: Language):
       Number.isFinite(Number(rawPriceToman))
         ? Number(rawPriceToman)
         : undefined,
+    callForPrice: Boolean(raw.is_call_for_price ?? raw.call_for_price ?? raw.callForPrice ?? false),
     stockCount: Math.max(0, Math.floor(Number(rawStock) || 0)),
     imageUrl: sanitizePartImageUrl(raw.image_webp ?? raw.image_url ?? raw.imageUrl),
     svgDiagramType,
@@ -1456,8 +1703,36 @@ export const apiService = {
     };
 
     const existing = readLocalOrders();
-    writeLocalOrders([newOrder, ...existing]);
-    return { ok: true, order: newOrder };
+    const orderDbId = existing.reduce((m, o) => Math.max(m, o.orderDbId ?? 1000), 1000) + 1;
+    const savedOrder: CustomerOrder = { ...newOrder, orderDbId, status: checkout.paymentMethod === 'online' ? 'paid' : 'pending' };
+    writeLocalOrders([savedOrder, ...existing]);
+
+    // Mirror to preview payments ledger
+    const existingPays = readLocalPayments();
+    const nextPayId = existingPays.reduce((m, p) => Math.max(m, p.id), 500) + 1;
+    const newPayment: PaymentRecord = {
+      id: nextPayId,
+      orderId: orderDbId,
+      orderNumber: savedOrder.orderId,
+      orderStatus: savedOrder.status,
+      referenceCode: `PAY-${Date.now().toString().slice(-6)}`,
+      trackingCode: `TRK-${Math.floor(10000000 + Math.random() * 89999999)}`,
+      amountToman: Math.round(savedOrder.totalUsd * DEFAULT_TOMAN_RATE),
+      amountUsd: savedOrder.totalUsd,
+      paymentMethod:
+        checkout.paymentMethod === 'bank_transfer'
+          ? 'card_to_card'
+          : checkout.paymentMethod === 'cod'
+          ? 'cod'
+          : 'online_gateway',
+      payerName: savedOrder.customerName,
+      payerMobile: savedOrder.customerMobile,
+      payerEmail: savedOrder.customerEmail,
+      status: 'pending',
+      createdAt: savedOrder.createdAt,
+    };
+    writeLocalPayments([newPayment, ...existingPays]);
+    return { ok: true, order: savedOrder };
   },
 
   /**
@@ -1691,6 +1966,7 @@ export const apiService = {
           category: part.category,
           price: part.priceUsd,
           price_toman: part.priceToman ?? null,
+          is_call_for_price: Boolean(part.callForPrice),
           stock_qty: Math.floor(part.stockCount),
           desc_fa: part.shortDesc.fa.trim(),
           desc_tr: part.shortDesc.tr.trim(),
@@ -1844,6 +2120,7 @@ export const apiService = {
           category: part.category,
           price: part.priceUsd,
           price_toman: part.priceToman ?? null,
+          is_call_for_price: Boolean(part.callForPrice),
           stock_qty: Math.floor(part.stockCount),
           desc_fa: part.shortDesc.fa.trim(),
           desc_tr: part.shortDesc.tr.trim(),
@@ -1919,7 +2196,7 @@ export const apiService = {
    */
   async adminPatchPartPricingAndStock(
     part: SparePart,
-    updates: { priceUsd?: number; priceToman?: number; stockCount?: number },
+    updates: { priceUsd?: number; priceToman?: number; stockCount?: number; callForPrice?: boolean },
     lang: Language
   ): Promise<{
     ok: boolean;
@@ -1955,6 +2232,7 @@ export const apiService = {
       if (updates.priceUsd !== undefined) payload.price = updates.priceUsd;
       if (updates.priceToman !== undefined) payload.price_toman = Math.floor(updates.priceToman);
       if (updates.stockCount !== undefined) payload.stock_qty = Math.floor(updates.stockCount);
+      if (updates.callForPrice !== undefined) payload.is_call_for_price = updates.callForPrice;
 
       const { status, data } = await requestAdminJson<{
         ok?: boolean;
@@ -1979,6 +2257,7 @@ export const apiService = {
 
     const nextCatalog = updatePartPricingAndStock(readStoredCatalog(), part.id, updates);
     writeStoredCatalog(nextCatalog);
+    appendLocalAdminLog('part_price_update', 'part', part.oemCode, `Updated inline price/stock for ${part.oemCode}`);
     const updatedPart = nextCatalog.find((p) => p.id === part.id);
     return { ok: true, part: updatedPart, catalog: nextCatalog };
   },
@@ -2045,7 +2324,7 @@ export const apiService = {
    * GET /api/admin/orders/list.php
    */
   async adminListOrders(
-    options: { page?: number; limit?: number; status?: OrderStatus | 'all' } = {},
+    options: { page?: number; limit?: number; status?: OrderStatus | 'all'; q?: string } = {},
     lang: Language = 'fa'
   ): Promise<{
     ok: boolean;
@@ -2057,6 +2336,7 @@ export const apiService = {
     const page = Math.max(1, Math.floor(options.page || 1));
     const perPage = Math.max(1, Math.min(50, Math.floor(options.limit || 20)));
     const statusFilter = options.status && options.status !== 'all' ? options.status : 'all';
+    const q = (options.q || '').trim().toLowerCase();
 
     if (API_CONFIG.USE_LIVE_API) {
       try {
@@ -2067,6 +2347,9 @@ export const apiService = {
         });
         if (statusFilter !== 'all') {
           params.set('status', statusFilter);
+        }
+        if (q) {
+          params.set('q', q);
         }
 
         const { status, data } = await requestAdminJson<{
@@ -2114,7 +2397,15 @@ export const apiService = {
     }
 
     const all = readLocalOrders();
-    const filtered = statusFilter === 'all' ? all : all.filter((o) => o.status === statusFilter);
+    const byStatus = statusFilter === 'all' ? all : all.filter((o) => o.status === statusFilter);
+    const filtered = q
+      ? byStatus.filter((o) =>
+          [o.orderId, o.customerName, o.customerMobile, o.customerEmail, o.trackingCode || '']
+            .join(' ')
+            .toLowerCase()
+            .includes(q)
+        )
+      : byStatus;
     const totalItems = filtered.length;
     const totalPages = totalItems > 0 ? Math.ceil(totalItems / perPage) : 0;
     const start = (page - 1) * perPage;
@@ -2138,10 +2429,12 @@ export const apiService = {
   async adminUpdateOrderStatus(
     order: Pick<CustomerOrder, 'orderDbId' | 'orderId'>,
     status: OrderStatus,
-    lang: Language
+    lang: Language,
+    trackingCode?: string
   ): Promise<{
     ok: boolean;
     status?: OrderStatus;
+    trackingCode?: string;
     updatedAt?: string;
     message?: string;
     error?: string;
@@ -2159,25 +2452,32 @@ export const apiService = {
       };
     }
 
+    const cleanTracking = trackingCode !== undefined ? validateTrackingCode(trackingCode) : undefined;
+
     if (API_CONFIG.USE_LIVE_API) {
       const numericOrderId = order.orderDbId ?? 0;
       if (!numericOrderId || numericOrderId <= 0) {
         return { ok: false, error: 'Valid numeric order_id is required.' };
       }
 
+      const payload: Record<string, unknown> = {
+        order_id: numericOrderId,
+        status,
+        lang,
+      };
+      if (cleanTracking !== undefined) {
+        payload.tracking_code = cleanTracking;
+      }
+
       const { status: httpStatus, data } = await requestAdminJson<{
         ok?: boolean;
         success?: boolean;
-        order?: { status?: string; updated_at?: string };
+        order?: { status?: string; tracking_code?: string; updated_at?: string };
         message?: string;
         error?: string;
       }>('/admin/orders/update-status.php', {
         method: 'POST',
-        body: JSON.stringify({
-          order_id: numericOrderId,
-          status,
-          lang,
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (httpStatus === 401 || httpStatus === 403) {
@@ -2188,6 +2488,7 @@ export const apiService = {
       return {
         ok,
         status: data.order?.status && validateAdminOrderStatus(data.order.status) ? data.order.status : status,
+        trackingCode: data.order?.tracking_code ?? cleanTracking,
         updatedAt: data.order?.updated_at,
         message: data.message,
         error: data.error,
@@ -2196,19 +2497,33 @@ export const apiService = {
 
     const updatedAt = new Date().toISOString();
     const next = readLocalOrders().map((o) =>
-      o.orderId === order.orderId ? { ...o, status, updatedAt } : o
+      o.orderId === order.orderId
+        ? {
+            ...o,
+            status,
+            trackingCode: cleanTracking !== undefined ? cleanTracking : o.trackingCode,
+            updatedAt,
+          }
+        : o
     );
     writeLocalOrders(next);
+    appendLocalAdminLog(
+      'order_status_update',
+      'order',
+      order.orderId,
+      `Order ${order.orderId} -> ${status}${cleanTracking ? ` (Tracking: ${cleanTracking})` : ''}`
+    );
     return {
       ok: true,
       status,
+      trackingCode: cleanTracking,
       updatedAt,
       message:
         lang === 'fa'
-          ? 'وضعیت سفارش با موفقیت به‌روزرسانی شد.'
+          ? 'وضعیت سفارش و کد رهگیری با موفقیت به‌روزرسانی شد.'
           : lang === 'tr'
-          ? 'Sipariş durumu başarıyla güncellendi.'
-          : 'Order status updated successfully.',
+          ? 'Sipariş durumu ve takip kodu başarıyla güncellendi.'
+          : 'Order status and tracking code updated successfully.',
     };
   },
 
@@ -2437,5 +2752,960 @@ export const apiService = {
           ? `Tedarikçi başvurunuz ${referenceCode} takip koduyla başarıyla kaydedildi. RENOARMAN ticari ekibimiz sizinle iletişime geçecektir.`
           : `Your supplier application has been submitted with reference code ${referenceCode}. Our RENOARMAN procurement team will contact you shortly.`,
     };
+  },
+
+  // ============================================================================
+  // COMPLETE ADMIN PANEL ENDPOINTS (Auth Setup/Password, Users, Categories,
+  // Bulk Pricing, Payments Verification, Audit Logs, WebP Upload)
+  // ============================================================================
+
+  async adminCheckSetupStatus(lang: Language): Promise<{
+    needsSetup: boolean;
+    hasPasscodeEnv: boolean;
+  }> {
+    if (!API_CONFIG.USE_LIVE_API) {
+      return { needsSetup: false, hasPasscodeEnv: false };
+    }
+    try {
+      const { data } = await requestAdminJson<{
+        needs_setup?: boolean;
+        has_passcode_env?: boolean;
+      }>(`/admin/auth/login.php?lang=${lang}`, { method: 'GET' });
+      return {
+        needsSetup: Boolean(data.needs_setup),
+        hasPasscodeEnv: Boolean(data.has_passcode_env),
+      };
+    } catch {
+      return { needsSetup: false, hasPasscodeEnv: false };
+    }
+  },
+
+  async adminSetupAccount(
+    input: { email: string; fullName: string; password: string; confirmPassword: string },
+    lang: Language
+  ): Promise<{ ok: boolean; token?: string; email?: string; message?: string; error?: string }> {
+    const email = input.email.trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+      return { ok: false, error: lang === 'fa' ? 'ایمیل معتبر مدیر وارد کنید.' : 'Enter a valid admin email.' };
+    }
+    if (input.password !== input.confirmPassword || input.password.length < 8) {
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? 'رمز عبور باید حداقل ۸ کاراکتر بوده و با تکرار آن یکسان باشد.'
+            : 'Password must be at least 8 characters and match confirmation.',
+      };
+    }
+    if (!API_CONFIG.USE_LIVE_API) {
+      const token = `mem-admin-${Date.now()}`;
+      setAdminAuthToken(token);
+      appendLocalAdminLog('admin_setup', 'admin', email, `Initialized admin account ${email}`, email);
+      return { ok: true, token, email };
+    }
+
+    try {
+      const { data } = await requestAdminJson<BackendAuthResponse & { message?: string }>('/admin/auth/setup.php', {
+        method: 'POST',
+        body: JSON.stringify({
+          email,
+          full_name: input.fullName.trim() || 'RENOARMAN Admin',
+          password: input.password,
+          confirm_password: input.confirmPassword,
+          lang,
+        }),
+      });
+      const ok = data.ok === true || data.success === true;
+      if (ok && data.token) setAdminAuthToken(data.token);
+      return {
+        ok,
+        token: data.token,
+        email: data.admin?.email || email,
+        message: data.message,
+        error: data.error,
+      };
+    } catch {
+      return { ok: false, error: lang === 'fa' ? 'خطا در راه‌اندازی حساب مدیر.' : 'Failed to initialize admin account.' };
+    }
+  },
+
+  async adminChangePassword(
+    input: { currentPassword: string; newPassword: string; confirmPassword: string },
+    lang: Language
+  ): Promise<{ ok: boolean; message?: string; error?: string; unauthorized?: boolean }> {
+    const validation = validateAdminPasswordChange(input, lang);
+    if (!validation.valid) {
+      return { ok: false, error: validation.error };
+    }
+
+    if (!API_CONFIG.USE_LIVE_API) {
+      appendLocalAdminLog('admin_password_change', 'admin', 'self', 'Updated admin panel password (hashed)');
+      return {
+        ok: true,
+        message:
+          lang === 'fa'
+            ? 'رمز عبور پنل مدیریت با موفقیت تغییر یافت و به صورت امن ذخیره شد.'
+            : lang === 'tr'
+            ? 'Yönetici paneli şifresi başarıyla güncellendi.'
+            : 'Admin panel password updated securely.',
+      };
+    }
+
+    try {
+      const { status, data } = await requestAdminJson<{
+        ok?: boolean;
+        success?: boolean;
+        token?: string;
+        message?: string;
+        error?: string;
+      }>('/admin/auth/change-password.php', {
+        method: 'POST',
+        body: JSON.stringify({
+          current_password: input.currentPassword,
+          new_password: input.newPassword,
+          confirm_password: input.confirmPassword,
+          lang,
+        }),
+      });
+      if (status === 401 || status === 403) {
+        return { ok: false, error: data.error, unauthorized: status === 401 && !data.error?.includes('فعلی') };
+      }
+      const ok = data.ok === true || data.success === true;
+      if (ok && data.token) setAdminAuthToken(data.token);
+      return { ok, message: data.message, error: data.error };
+    } catch {
+      return { ok: false, error: lang === 'fa' ? 'خطا در تغییر رمز عبور مدیر.' : 'Failed to change admin password.' };
+    }
+  },
+
+  async adminListUsers(
+    options: { page?: number; limit?: number; q?: string } = {},
+    lang: Language = 'fa'
+  ): Promise<{
+    ok: boolean;
+    users: AdminUserDirectoryRecord[];
+    pagination: AdminPagination;
+    error?: string;
+    unauthorized?: boolean;
+  }> {
+    const page = Math.max(1, Math.floor(options.page || 1));
+    const perPage = Math.max(1, Math.min(100, Math.floor(options.limit || 20)));
+    const q = (options.q || '').trim().toLowerCase();
+
+    if (API_CONFIG.USE_LIVE_API) {
+      try {
+        const params = new URLSearchParams({ lang, page: String(page), limit: String(perPage) });
+        if (q) params.set('q', q);
+        const { status, data } = await requestAdminJson<{
+          ok?: boolean;
+          success?: boolean;
+          users?: Array<Record<string, unknown>>;
+          pagination?: BackendPaginationMeta;
+          error?: string;
+        }>(`/admin/users/list.php?${params.toString()}`, { method: 'GET' });
+
+        if (status === 401 || status === 403) {
+          return {
+            ok: false,
+            users: [],
+            pagination: { totalItems: 0, totalPages: 0, currentPage: page, perPage, hasNextPage: false, hasPrevPage: false },
+            error: data.error,
+            unauthorized: true,
+          };
+        }
+        if ((data.ok || data.success) && Array.isArray(data.users)) {
+          const p = data.pagination;
+          return {
+            ok: true,
+            users: data.users.map((u) => ({
+              id: Number(u.id ?? 0),
+              fullName: String(u.full_name ?? ''),
+              mobile: String(u.mobile ?? ''),
+              fullAddress: String(u.full_address ?? ''),
+              email: String(u.email ?? ''),
+              role: u.role === 'admin' ? 'admin' : 'customer',
+              ordersCount: Number(u.orders_count ?? 0),
+              totalSpentUsd: Number(u.total_spent_usd ?? 0),
+              passwordStatus: 'hashed_active',
+              passwordUpdatedAt: String(u.password_updated_at ?? u.created_at ?? ''),
+              createdAt: String(u.created_at ?? ''),
+              updatedAt: String(u.updated_at ?? ''),
+            })),
+            pagination: {
+              totalItems: p?.total_items ?? data.users.length,
+              totalPages: p?.total_pages ?? 1,
+              currentPage: p?.current_page ?? page,
+              perPage: p?.per_page ?? perPage,
+              hasNextPage: Boolean(p?.has_next_page),
+              hasPrevPage: Boolean(p?.has_prev_page),
+            },
+          };
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    const accounts = readLocalAccounts();
+    const orders = readLocalOrders();
+    const mapped: AdminUserDirectoryRecord[] = accounts.map((acc, idx) => {
+      const userOrders = orders.filter((o) => o.customerEmail.toLowerCase() === acc.email.toLowerCase());
+      const numericId = Number.isInteger(Number(acc.id)) ? Number(acc.id) : 100 + idx + 1;
+      return {
+        id: numericId,
+        fullName: acc.fullName,
+        mobile: acc.mobileNumber,
+        fullAddress: acc.fullAddress,
+        email: acc.email,
+        role: acc.role === 'admin' ? 'admin' : 'customer',
+        ordersCount: userOrders.length,
+        totalSpentUsd: userOrders.reduce((s, o) => s + o.totalUsd, 0),
+        passwordStatus: 'hashed_active',
+        passwordUpdatedAt: memoryUserPasswordUpdatedAt.get(acc.email.toLowerCase()) || acc.createdAt,
+        createdAt: acc.createdAt,
+      };
+    });
+
+    const filtered = q
+      ? mapped.filter((u) =>
+          [u.id, u.fullName, u.mobile, u.email, u.fullAddress].join(' ').toLowerCase().includes(q)
+        )
+      : mapped;
+    const totalItems = filtered.length;
+    const totalPages = totalItems > 0 ? Math.ceil(totalItems / perPage) : 0;
+    const start = (page - 1) * perPage;
+    return {
+      ok: true,
+      users: filtered.slice(start, start + perPage),
+      pagination: {
+        totalItems,
+        totalPages,
+        currentPage: page,
+        perPage,
+        hasNextPage: totalPages > 0 && page < totalPages,
+        hasPrevPage: totalPages > 0 && page > 1,
+      },
+    };
+  },
+
+  async adminResetUserPassword(
+    userId: number,
+    userEmail: string,
+    temporaryPassword: string,
+    lang: Language
+  ): Promise<{ ok: boolean; passwordUpdatedAt?: string; message?: string; error?: string; unauthorized?: boolean }> {
+    if (
+      temporaryPassword.length < 8 ||
+      !/[A-Za-z]/.test(temporaryPassword) ||
+      !/[0-9]/.test(temporaryPassword)
+    ) {
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? 'رمز موقت باید حداقل ۸ کاراکتر و شامل حرف انگلیسی و عدد باشد.'
+            : lang === 'tr'
+            ? 'Geçici şifre en az 8 karakter, bir harf ve bir rakam içermelidir.'
+            : 'Temporary password must be at least 8 characters with a letter and a number.',
+      };
+    }
+
+    if (API_CONFIG.USE_LIVE_API) {
+      const { status, data } = await requestAdminJson<{
+        ok?: boolean;
+        success?: boolean;
+        password_updated_at?: string;
+        message?: string;
+        error?: string;
+      }>('/admin/users/reset-password.php', {
+        method: 'POST',
+        body: JSON.stringify({ user_id: userId, temporary_password: temporaryPassword, lang }),
+      });
+      if (status === 401 || status === 403) {
+        return { ok: false, error: data.error, unauthorized: true };
+      }
+      return {
+        ok: data.ok === true || data.success === true,
+        passwordUpdatedAt: data.password_updated_at,
+        message: data.message,
+        error: data.error,
+      };
+    }
+
+    const now = new Date().toISOString();
+    const accounts = readLocalAccounts().map((a) =>
+      a.email.toLowerCase() === userEmail.toLowerCase() ? { ...a, password: temporaryPassword } : a
+    );
+    writeLocalAccounts(accounts);
+    memoryUserPasswordUpdatedAt.set(userEmail.toLowerCase(), now);
+    appendLocalAdminLog('user_password_reset', 'user', String(userId), `Reset password (hashed) for ${userEmail}`);
+    return {
+      ok: true,
+      passwordUpdatedAt: now,
+      message:
+        lang === 'fa'
+          ? 'رمز عبور موقت کاربر با موفقیت ثبت و همگام‌سازی شد.'
+          : lang === 'tr'
+          ? 'Kullanıcı geçici şifresi güncellendi ve senkronize edildi.'
+          : 'Temporary password set and synced securely.',
+    };
+  },
+
+  async listPublicCategories(lang: Language = 'fa'): Promise<CategoryRecord[]> {
+    if (API_CONFIG.USE_LIVE_API) {
+      try {
+        const res = await requestJson<{
+          ok?: boolean;
+          success?: boolean;
+          categories?: Array<Record<string, unknown>>;
+        }>(`/categories/list.php?lang=${lang}`, { method: 'GET' });
+        if ((res.ok || res.success) && Array.isArray(res.categories) && res.categories.length > 0) {
+          return res.categories.map((c) => {
+            const nameObj = (c.name || {}) as Partial<LocalizedText>;
+            return {
+              id: Number(c.id ?? 0),
+              slug: String(c.slug ?? ''),
+              name: {
+                fa: String(c.name_fa ?? nameObj.fa ?? ''),
+                tr: String(c.name_tr ?? nameObj.tr ?? ''),
+                en: String(c.name_en ?? nameObj.en ?? ''),
+              },
+              imageWebp: c.image_webp ? String(c.image_webp) : null,
+              accentIcon: (String(c.accent_icon ?? 'timing') as SvgDiagramType) || 'timing',
+              sortOrder: Number(c.sort_order ?? 10),
+              isActive: c.is_active === undefined ? true : Boolean(c.is_active),
+            };
+          });
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    return readLocalCategories()
+      .filter((c) => c.isActive)
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+  },
+
+  async adminListCategories(lang: Language = 'fa'): Promise<{
+    ok: boolean;
+    categories: CategoryRecord[];
+    error?: string;
+    unauthorized?: boolean;
+  }> {
+    if (API_CONFIG.USE_LIVE_API) {
+      try {
+        const { status, data } = await requestAdminJson<{
+          ok?: boolean;
+          success?: boolean;
+          categories?: Array<Record<string, unknown>>;
+          error?: string;
+        }>(`/admin/categories/list.php?lang=${lang}`, { method: 'GET' });
+        if (status === 401 || status === 403) {
+          return { ok: false, categories: [], error: data.error, unauthorized: true };
+        }
+        if ((data.ok || data.success) && Array.isArray(data.categories)) {
+          return {
+            ok: true,
+            categories: data.categories.map((c) => {
+              const nameObj = (c.name || {}) as Partial<LocalizedText>;
+              return {
+                id: Number(c.id ?? 0),
+                slug: String(c.slug ?? ''),
+                name: {
+                  fa: String(c.name_fa ?? nameObj.fa ?? ''),
+                  tr: String(c.name_tr ?? nameObj.tr ?? ''),
+                  en: String(c.name_en ?? nameObj.en ?? ''),
+                },
+                imageWebp: c.image_webp ? String(c.image_webp) : null,
+                accentIcon: (String(c.accent_icon ?? 'timing') as SvgDiagramType) || 'timing',
+                sortOrder: Number(c.sort_order ?? 10),
+                isActive: c.is_active === undefined ? true : Boolean(c.is_active),
+                partsCount: Number(c.parts_count ?? 0),
+                createdAt: String(c.created_at ?? ''),
+                updatedAt: String(c.updated_at ?? ''),
+              };
+            }),
+          };
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    const parts = readStoredCatalog();
+    const cats = readLocalCategories()
+      .map((c) => ({
+        ...c,
+        partsCount: parts.filter((p) => p.category === c.slug).length,
+      }))
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+    return { ok: true, categories: cats };
+  },
+
+  async adminSaveCategory(
+    category: {
+      id?: number;
+      slug: string;
+      name: LocalizedText;
+      imageWebp?: string | null;
+      accentIcon: SvgDiagramType;
+      sortOrder: number;
+      isActive: boolean;
+    },
+    lang: Language
+  ): Promise<{ ok: boolean; category?: CategoryRecord; categories?: CategoryRecord[]; message?: string; error?: string; unauthorized?: boolean }> {
+    const cleanSlug = sanitizeCategorySlug(category.slug || category.name.en);
+    if (!cleanSlug) {
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? 'شناسه انگلیسی (Slug) دسته‌بندی معتبر نیست.'
+            : lang === 'tr'
+            ? 'Geçerli bir kategori slug giriniz.'
+            : 'Provide a valid category slug (lowercase letters, digits, hyphens).',
+      };
+    }
+
+    if (API_CONFIG.USE_LIVE_API) {
+      const { status, data } = await requestAdminJson<{
+        ok?: boolean;
+        success?: boolean;
+        category?: Record<string, unknown>;
+        message?: string;
+        error?: string;
+      }>('/admin/categories/save.php', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: category.id || 0,
+          slug: cleanSlug,
+          name_fa: category.name.fa.trim(),
+          name_tr: category.name.tr.trim() || category.name.en.trim() || category.name.fa.trim(),
+          name_en: category.name.en.trim() || category.name.fa.trim(),
+          image_webp: category.imageWebp || null,
+          accent_icon: category.accentIcon,
+          sort_order: Math.max(0, Math.floor(category.sortOrder || 10)),
+          is_active: category.isActive,
+          lang,
+        }),
+      });
+      if (status === 401 || status === 403) {
+        return { ok: false, error: data.error, unauthorized: true };
+      }
+      const ok = data.ok === true || data.success === true;
+      if (ok && data.category) {
+        const c = data.category;
+        return {
+          ok: true,
+          category: {
+            id: Number(c.id ?? 0),
+            slug: String(c.slug ?? cleanSlug),
+            name: {
+              fa: String(c.name_fa ?? category.name.fa),
+              tr: String(c.name_tr ?? category.name.tr),
+              en: String(c.name_en ?? category.name.en),
+            },
+            imageWebp: c.image_webp ? String(c.image_webp) : null,
+            accentIcon: (String(c.accent_icon ?? category.accentIcon) as SvgDiagramType) || 'timing',
+            sortOrder: Number(c.sort_order ?? category.sortOrder),
+            isActive: Boolean(c.is_active ?? true),
+          },
+          message: data.message,
+        };
+      }
+      return { ok: false, error: data.error };
+    }
+
+    const existing = readLocalCategories();
+    const isEdit = Boolean(category.id && category.id > 0);
+    if (existing.some((c) => c.slug === cleanSlug && (!isEdit || c.id !== category.id))) {
+      return {
+        ok: false,
+        error: lang === 'fa' ? 'دسته‌بندی با این شناسه قبلاً ثبت شده است.' : 'Category slug already exists.',
+      };
+    }
+
+    const nextId = isEdit ? Number(category.id) : existing.reduce((m, c) => Math.max(m, c.id), 0) + 1;
+    const saved: CategoryRecord = {
+      id: nextId,
+      slug: cleanSlug,
+      name: {
+        fa: category.name.fa.trim(),
+        tr: category.name.tr.trim() || category.name.en.trim() || category.name.fa.trim(),
+        en: category.name.en.trim() || category.name.fa.trim(),
+      },
+      imageWebp: category.imageWebp || null,
+      accentIcon: category.accentIcon,
+      sortOrder: Math.max(0, Math.floor(category.sortOrder || 10)),
+      isActive: category.isActive,
+    };
+
+    const nextList = isEdit
+      ? existing.map((c) => (c.id === nextId ? saved : c))
+      : [...existing, saved];
+    nextList.sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+    writeLocalCategories(nextList);
+    appendLocalAdminLog(isEdit ? 'category_update' : 'category_create', 'category', cleanSlug, `${isEdit ? 'Updated' : 'Created'} category ${saved.name.en}`);
+
+    return {
+      ok: true,
+      category: saved,
+      categories: nextList,
+      message:
+        lang === 'fa'
+          ? 'دسته‌بندی با موفقیت ذخیره شد و در فروشگاه اعمال گردید.'
+          : lang === 'tr'
+          ? 'Kategori kaydedildi ve mağazaya yansıtıldı.'
+          : 'Category saved and synced with storefront.',
+    };
+  },
+
+  async adminDeleteCategory(
+    id: number,
+    lang: Language
+  ): Promise<{ ok: boolean; categories?: CategoryRecord[]; message?: string; error?: string; unauthorized?: boolean }> {
+    if (API_CONFIG.USE_LIVE_API) {
+      const { status, data } = await requestAdminJson<{
+        ok?: boolean;
+        success?: boolean;
+        message?: string;
+        error?: string;
+      }>('/admin/categories/delete.php', {
+        method: 'DELETE',
+        body: JSON.stringify({ id, lang }),
+      });
+      if (status === 401 || status === 403) {
+        return { ok: false, error: data.error, unauthorized: true };
+      }
+      return { ok: data.ok === true || data.success === true, message: data.message, error: data.error };
+    }
+
+    const existing = readLocalCategories();
+    const target = existing.find((c) => c.id === id);
+    const nextList = existing.filter((c) => c.id !== id);
+    writeLocalCategories(nextList);
+    if (target) {
+      appendLocalAdminLog('category_delete', 'category', target.slug, `Deleted category ${target.name.en}`);
+    }
+    return {
+      ok: true,
+      categories: nextList,
+      message:
+        lang === 'fa'
+          ? 'دسته‌بندی با موفقیت حذف شد.'
+          : lang === 'tr'
+          ? 'Kategori silindi.'
+          : 'Category deleted successfully.',
+    };
+  },
+
+  async adminBulkUpdatePricing(
+    rule: BulkPricingRule,
+    lang: Language
+  ): Promise<{ ok: boolean; affectedCount: number; catalog?: SparePart[]; message?: string; error?: string; unauthorized?: boolean }> {
+    if (API_CONFIG.USE_LIVE_API) {
+      const { status, data } = await requestAdminJson<{
+        ok?: boolean;
+        success?: boolean;
+        affected_count?: number;
+        message?: string;
+        error?: string;
+      }>('/admin/parts/bulk-price.php', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: 'rule',
+          category: rule.category === 'all' ? '' : rule.category,
+          renault_model: rule.model === 'all' ? '' : rule.model,
+          adjustment_type: rule.adjustmentType,
+          value: rule.value,
+          is_call_for_price: Boolean(rule.callForPrice),
+          toman_rate: rule.tomanRate ?? DEFAULT_TOMAN_RATE,
+          lang,
+        }),
+      });
+      if (status === 401 || status === 403) {
+        return { ok: false, affectedCount: 0, error: data.error, unauthorized: true };
+      }
+      const ok = data.ok === true || data.success === true;
+      if (ok) invalidateCatalogCache();
+      return {
+        ok,
+        affectedCount: Number(data.affected_count ?? 0),
+        message: data.message,
+        error: data.error,
+      };
+    }
+
+    const current = readStoredCatalog();
+    const { updated, affectedCount } = applyBulkPricingRule(current, rule);
+    writeStoredCatalog(updated);
+    appendLocalAdminLog(
+      'parts_bulk_price_rule',
+      'part',
+      rule.category,
+      `Bulk pricing (${rule.adjustmentType}: ${rule.value}) updated ${affectedCount} parts`
+    );
+    return {
+      ok: true,
+      affectedCount,
+      catalog: updated,
+      message:
+        lang === 'fa'
+          ? `قیمت ${affectedCount} قطعه با موفقیت به‌روزرسانی و در فروشگاه اعمال شد.`
+          : lang === 'tr'
+          ? `${affectedCount} parçanın fiyatı güncellendi.`
+          : `Updated pricing for ${affectedCount} spare parts.`,
+    };
+  },
+
+  async adminListPayments(
+    options: { page?: number; limit?: number; status?: PaymentVerificationStatus | 'all'; q?: string } = {},
+    lang: Language = 'fa'
+  ): Promise<{
+    ok: boolean;
+    payments: PaymentRecord[];
+    summary: { verifiedRevenueToman: number; verifiedRevenueUsd: number; pendingCount: number; approvedCount: number };
+    pagination: AdminPagination;
+    error?: string;
+    unauthorized?: boolean;
+  }> {
+    const page = Math.max(1, Math.floor(options.page || 1));
+    const perPage = Math.max(1, Math.min(100, Math.floor(options.limit || 20)));
+    const statusFilter = options.status && options.status !== 'all' ? options.status : 'all';
+    const q = (options.q || '').trim().toLowerCase();
+
+    if (API_CONFIG.USE_LIVE_API) {
+      try {
+        const params = new URLSearchParams({ lang, page: String(page), limit: String(perPage) });
+        if (statusFilter !== 'all') params.set('status', statusFilter);
+        if (q) params.set('q', q);
+        const { status, data } = await requestAdminJson<{
+          ok?: boolean;
+          success?: boolean;
+          payments?: Array<Record<string, unknown>>;
+          summary?: Record<string, number>;
+          pagination?: BackendPaginationMeta;
+          error?: string;
+        }>(`/admin/payments/list.php?${params.toString()}`, { method: 'GET' });
+
+        if (status === 401 || status === 403) {
+          return {
+            ok: false,
+            payments: [],
+            summary: { verifiedRevenueToman: 0, verifiedRevenueUsd: 0, pendingCount: 0, approvedCount: 0 },
+            pagination: { totalItems: 0, totalPages: 0, currentPage: page, perPage, hasNextPage: false, hasPrevPage: false },
+            error: data.error,
+            unauthorized: true,
+          };
+        }
+        if ((data.ok || data.success) && Array.isArray(data.payments)) {
+          const p = data.pagination;
+          const s = data.summary || {};
+          return {
+            ok: true,
+            payments: data.payments.map((row) => ({
+              id: Number(row.id ?? 0),
+              orderId: Number(row.order_id ?? 0),
+              orderNumber: String(row.order_number ?? ''),
+              orderStatus: (validateAdminOrderStatus(String(row.order_status ?? 'pending'))
+                ? String(row.order_status)
+                : 'pending') as OrderStatus,
+              userId: row.user_id !== null && row.user_id !== undefined ? Number(row.user_id) : null,
+              referenceCode: String(row.reference_code ?? ''),
+              trackingCode: String(row.tracking_code ?? ''),
+              amountToman: Number(row.amount_toman ?? 0),
+              amountUsd: Number(row.amount_usd ?? 0),
+              paymentMethod: (String(row.payment_method ?? 'online_gateway') as PaymentLedgerMethod),
+              receiptUrl: row.receipt_url ? String(row.receipt_url) : null,
+              payerName: String(row.payer_name ?? ''),
+              payerMobile: String(row.payer_mobile ?? ''),
+              payerEmail: String(row.payer_email ?? ''),
+              status: (String(row.status ?? 'pending') as PaymentVerificationStatus),
+              verifiedBy: row.verified_by ? String(row.verified_by) : null,
+              verifiedAt: row.verified_at ? String(row.verified_at) : null,
+              notes: String(row.notes ?? ''),
+              createdAt: String(row.created_at ?? ''),
+              updatedAt: String(row.updated_at ?? ''),
+            })),
+            summary: {
+              verifiedRevenueToman: Number(s.verified_revenue_toman ?? 0),
+              verifiedRevenueUsd: Number(s.verified_revenue_usd ?? 0),
+              pendingCount: Number(s.pending_count ?? 0),
+              approvedCount: Number(s.approved_count ?? 0),
+            },
+            pagination: {
+              totalItems: p?.total_items ?? data.payments.length,
+              totalPages: p?.total_pages ?? 1,
+              currentPage: p?.current_page ?? page,
+              perPage: p?.per_page ?? perPage,
+              hasNextPage: Boolean(p?.has_next_page),
+              hasPrevPage: Boolean(p?.has_prev_page),
+            },
+          };
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    const all = readLocalPayments();
+    const byStatus = statusFilter === 'all' ? all : all.filter((p) => p.status === statusFilter);
+    const filtered = q
+      ? byStatus.filter((p) =>
+          [p.referenceCode, p.trackingCode, p.orderNumber, p.payerName, p.payerMobile, p.payerEmail]
+            .join(' ')
+            .toLowerCase()
+            .includes(q)
+        )
+      : byStatus;
+    const totalItems = filtered.length;
+    const totalPages = totalItems > 0 ? Math.ceil(totalItems / perPage) : 0;
+    const start = (page - 1) * perPage;
+
+    const verifiedRevenueToman = all.filter((p) => p.status === 'approved').reduce((s, p) => s + p.amountToman, 0);
+    const verifiedRevenueUsd = all.filter((p) => p.status === 'approved').reduce((s, p) => s + p.amountUsd, 0);
+    const pendingCount = all.filter((p) => p.status === 'pending').length;
+    const approvedCount = all.filter((p) => p.status === 'approved').length;
+
+    return {
+      ok: true,
+      payments: filtered.slice(start, start + perPage),
+      summary: { verifiedRevenueToman, verifiedRevenueUsd, pendingCount, approvedCount },
+      pagination: {
+        totalItems,
+        totalPages,
+        currentPage: page,
+        perPage,
+        hasNextPage: totalPages > 0 && page < totalPages,
+        hasPrevPage: totalPages > 0 && page > 1,
+      },
+    };
+  },
+
+  async adminVerifyPayment(
+    paymentId: number,
+    action: 'approve' | 'reject',
+    notes: string,
+    lang: Language
+  ): Promise<{ ok: boolean; orderStatus?: OrderStatus; message?: string; error?: string; unauthorized?: boolean }> {
+    if (API_CONFIG.USE_LIVE_API) {
+      const { status, data } = await requestAdminJson<{
+        ok?: boolean;
+        success?: boolean;
+        payment?: { order_status?: string };
+        message?: string;
+        error?: string;
+      }>('/admin/payments/verify.php', {
+        method: 'POST',
+        body: JSON.stringify({ payment_id: paymentId, action, notes, lang }),
+      });
+      if (status === 401 || status === 403) {
+        return { ok: false, error: data.error, unauthorized: true };
+      }
+      const orderStatus =
+        data.payment?.order_status && validateAdminOrderStatus(data.payment.order_status)
+          ? data.payment.order_status
+          : undefined;
+      return {
+        ok: data.ok === true || data.success === true,
+        orderStatus,
+        message: data.message,
+        error: data.error,
+      };
+    }
+
+    const now = new Date().toISOString();
+    const targetStatus: PaymentVerificationStatus = action === 'approve' ? 'approved' : 'rejected';
+    const payments = readLocalPayments();
+    let linkedOrderNumber = '';
+    const nextPayments = payments.map((p) => {
+      if (p.id !== paymentId) return p;
+      linkedOrderNumber = p.orderNumber;
+      return {
+        ...p,
+        status: targetStatus,
+        orderStatus: action === 'approve' ? ('confirmed' as OrderStatus) : p.orderStatus,
+        verifiedBy: 'admin@renoarman.com',
+        verifiedAt: now,
+        notes: notes || p.notes,
+      };
+    });
+    writeLocalPayments(nextPayments);
+
+    if (action === 'approve' && linkedOrderNumber) {
+      const nextOrders = readLocalOrders().map((o) =>
+        o.orderId === linkedOrderNumber && (o.status === 'pending' || o.status === 'paid')
+          ? { ...o, status: 'confirmed' as OrderStatus, updatedAt: now }
+          : o
+      );
+      writeLocalOrders(nextOrders);
+    }
+
+    appendLocalAdminLog(
+      `payment_${targetStatus}`,
+      'payment',
+      String(paymentId),
+      `Payment #${paymentId} ${targetStatus}${action === 'approve' && linkedOrderNumber ? ` -> Order ${linkedOrderNumber} confirmed` : ''}`
+    );
+
+    return {
+      ok: true,
+      orderStatus: action === 'approve' ? 'confirmed' : undefined,
+      message:
+        action === 'approve'
+          ? lang === 'fa'
+            ? 'پرداخت تایید و سفارش مرتبط نهایی و آماده ارسال شد.'
+            : lang === 'tr'
+            ? 'Ödeme onaylandı ve ilgili sipariş sevkiyata hazır hale getirildi.'
+            : 'Payment approved and linked order finalized as Confirmed / Ready to Ship.'
+          : lang === 'fa'
+          ? 'پرداخت رد شد و در گزارش ثبت گردید.'
+          : lang === 'tr'
+          ? 'Ödeme reddedildi.'
+          : 'Payment rejected and logged.',
+    };
+  },
+
+  async adminListLogs(
+    options: { page?: number; limit?: number; entityType?: string } = {},
+    lang: Language = 'fa'
+  ): Promise<{ ok: boolean; logs: AdminLogRecord[]; pagination: AdminPagination; error?: string; unauthorized?: boolean }> {
+    const page = Math.max(1, Math.floor(options.page || 1));
+    const perPage = Math.max(1, Math.min(100, Math.floor(options.limit || 30)));
+    const entity = (options.entityType || 'all').toLowerCase();
+
+    if (API_CONFIG.USE_LIVE_API) {
+      try {
+        const params = new URLSearchParams({ lang, page: String(page), limit: String(perPage) });
+        if (entity !== 'all') params.set('entity_type', entity);
+        const { status, data } = await requestAdminJson<{
+          ok?: boolean;
+          success?: boolean;
+          logs?: Array<Record<string, unknown>>;
+          pagination?: BackendPaginationMeta;
+          error?: string;
+        }>(`/admin/logs/list.php?${params.toString()}`, { method: 'GET' });
+        if (status === 401 || status === 403) {
+          return {
+            ok: false,
+            logs: [],
+            pagination: { totalItems: 0, totalPages: 0, currentPage: page, perPage, hasNextPage: false, hasPrevPage: false },
+            error: data.error,
+            unauthorized: true,
+          };
+        }
+        if ((data.ok || data.success) && Array.isArray(data.logs)) {
+          const p = data.pagination;
+          return {
+            ok: true,
+            logs: data.logs.map((row) => ({
+              id: Number(row.id ?? 0),
+              adminEmail: String(row.admin_email ?? ''),
+              action: String(row.action ?? ''),
+              entityType: String(row.entity_type ?? ''),
+              entityId: String(row.entity_id ?? ''),
+              summary: String(row.summary ?? ''),
+              ipAddress: String(row.ip_address ?? ''),
+              createdAt: String(row.created_at ?? ''),
+            })),
+            pagination: {
+              totalItems: p?.total_items ?? data.logs.length,
+              totalPages: p?.total_pages ?? 1,
+              currentPage: p?.current_page ?? page,
+              perPage: p?.per_page ?? perPage,
+              hasNextPage: Boolean(p?.has_next_page),
+              hasPrevPage: Boolean(p?.has_prev_page),
+            },
+          };
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    const all = readLocalLogs();
+    const filtered = entity === 'all' ? all : all.filter((l) => l.entityType === entity);
+    const totalItems = filtered.length;
+    const totalPages = totalItems > 0 ? Math.ceil(totalItems / perPage) : 0;
+    const start = (page - 1) * perPage;
+    return {
+      ok: true,
+      logs: filtered.slice(start, start + perPage),
+      pagination: {
+        totalItems,
+        totalPages,
+        currentPage: page,
+        perPage,
+        hasNextPage: totalPages > 0 && page < totalPages,
+        hasPrevPage: totalPages > 0 && page > 1,
+      },
+    };
+  },
+
+  async adminUploadWebp(
+    file: File,
+    kind: 'part' | 'category',
+    lang: Language
+  ): Promise<{ ok: boolean; url?: string; error?: string; unauthorized?: boolean }> {
+    if (file.size > 2 * 1024 * 1024) {
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? 'حجم تصویر WebP باید حداکثر ۲ مگابایت باشد.'
+            : lang === 'tr'
+            ? 'WebP görsel boyutu en fazla 2 MB olmalıdır.'
+            : 'WebP image must be 2 MB or smaller.',
+      };
+    }
+
+    // Verify RIFF....WEBP header on client before uploading
+    const headerBuf = await file.slice(0, 12).arrayBuffer();
+    const headerBytes = new Uint8Array(headerBuf);
+    const riff = String.fromCharCode(...headerBytes.slice(0, 4));
+    const webp = String.fromCharCode(...headerBytes.slice(8, 12));
+    if (riff !== 'RIFF' || webp !== 'WEBP') {
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? 'فقط فایل تصویر معتبر با فرمت WebP مجاز است.'
+            : lang === 'tr'
+            ? 'Yalnızca geçerli WebP görselleri kabul edilir.'
+            : 'Only valid WebP image files are accepted.',
+      };
+    }
+
+    if (API_CONFIG.USE_LIVE_API) {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('kind', kind);
+      formData.append('lang', lang);
+
+      const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
+      const activeToken = memoryAdminToken || memoryAuthToken;
+      if (activeToken) headers['Authorization'] = `Bearer ${activeToken}`;
+
+      try {
+        const res = await fetch(`${API_CONFIG.BASE_URL}/admin/uploads/webp.php`, {
+          method: 'POST',
+          headers,
+          body: formData,
+        });
+        const data = (await res.json()) as { ok?: boolean; success?: boolean; url?: string; image_webp?: string; error?: string };
+        if (res.status === 401 || res.status === 403) {
+          return { ok: false, error: data.error, unauthorized: true };
+        }
+        const ok = data.ok === true || data.success === true;
+        return { ok, url: data.url || data.image_webp, error: data.error };
+      } catch {
+        return { ok: false, error: lang === 'fa' ? 'خطا در آپلود تصویر WebP.' : 'Failed to upload WebP image.' };
+      }
+    }
+
+    const previewPath = `/assets/renault/uploads/${kind}_${Date.now()}.webp`;
+    const objectUrl = URL.createObjectURL(file);
+    memoryPreviewUploads.set(previewPath, objectUrl);
+    return { ok: true, url: previewPath };
   },
 };

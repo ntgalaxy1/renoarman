@@ -202,6 +202,9 @@ function normalizePartCategoryFilter(string $rawCategory): string|false|null
     if (isset(RENOARMAN_CATEGORY_ALIASES[$slug])) {
         return RENOARMAN_CATEGORY_ALIASES[$slug];
     }
+    if (preg_match('/^[a-z0-9][a-z0-9_-]{1,62}$/', $slug)) {
+        return $slug;
+    }
     return false;
 }
 
@@ -478,6 +481,8 @@ function formatLocalizedPartRow(array $row, string $lang): array
         'specs' => projectLocalizedSpecs(isset($row['specs_json']) ? (string) $row['specs_json'] : null, $lang),
         'price_usd' => (float) $row['price'],
         'price_toman' => $priceToman,
+        'is_call_for_price' => !empty($row['is_call_for_price']),
+        'call_for_price' => !empty($row['is_call_for_price']),
         'stock_count' => (int) $row['stock'],
         'stock_qty' => (int) $row['stock'],
         'image_url' => !empty($row['image_webp']) ? (string) $row['image_webp'] : null,
@@ -493,6 +498,9 @@ function formatLocalizedPartRow(array $row, string $lang): array
  */
 function fetchPaginatedParts(PDO $pdo, array $filters): array
 {
+    if (function_exists('ensureAdminSchema')) {
+        ensureAdminSchema($pdo);
+    }
     $lang = $filters['lang'];
     $page = $filters['page'];
     $perPage = $filters['per_page'];
@@ -551,6 +559,7 @@ function fetchPaginatedParts(PDO $pdo, array $filters): array
                 p.specs_json,
                 p.price,
                 p.price_toman,
+                p.is_call_for_price,
                 p.stock,
                 p.image_webp,
                 p.svg_diagram_type,

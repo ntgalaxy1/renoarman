@@ -48,7 +48,7 @@ if ($partId === null) {
 
 try {
     $pdo = getDbConnection();
-    requireAdminUser($pdo, $lang);
+    $admin = requireAdminUser($pdo, $lang);
 
     $pdo->beginTransaction();
 
@@ -56,7 +56,7 @@ try {
         'SELECT id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
                 name_fa, name_tr, name_en, desc_fa, desc_tr, desc_en,
                 origin_fa, origin_tr, origin_en, specs_json,
-                price, price_toman, stock, featured_priority, image_webp,
+                price, price_toman, is_call_for_price, stock, featured_priority, image_webp,
                 svg_diagram_type, is_active, created_at, updated_at
          FROM parts
          WHERE id = :id
@@ -129,7 +129,7 @@ try {
     }
 
     if (array_key_exists('category', $input)) {
-        $cat = normalizePartCategoryFilter(normalizeTextInput($input['category'], 32));
+        $cat = normalizePartCategoryFilter(normalizeTextInput($input['category'], 64));
         if (!is_string($cat)) {
             $fieldErrors['category'] = trMsg($lang, 'دسته‌بندی قطعه معتبر نیست.', 'Geçersiz parça kategorisi.', 'Invalid spare part category.');
         } else {
@@ -230,6 +230,15 @@ try {
             $updates['is_active'] = [$isActive ? 1 : 0, PDO::PARAM_INT];
         }
     }
+    if (array_key_exists('is_call_for_price', $input) || array_key_exists('call_for_price', $input)) {
+        $rawCfp = array_key_exists('is_call_for_price', $input) ? $input['is_call_for_price'] : $input['call_for_price'];
+        $cfp = filter_var($rawCfp, FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE);
+        if ($cfp === null) {
+            $fieldErrors['is_call_for_price'] = trMsg($lang, 'وضعیت استعلام لحظه‌ای نامعتبر است.', 'Fiyat sor durumu geçersiz.', 'is_call_for_price must be a boolean.');
+        } else {
+            $updates['is_call_for_price'] = [$cfp ? 1 : 0, PDO::PARAM_INT];
+        }
+    }
 
     if (!empty($fieldErrors)) {
         $pdo->rollBack();
@@ -302,7 +311,7 @@ try {
         'SELECT id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
                 name_fa, name_tr, name_en, desc_fa, desc_tr, desc_en,
                 origin_fa, origin_tr, origin_en, specs_json,
-                price, price_toman, stock, featured_priority, image_webp,
+                price, price_toman, is_call_for_price, stock, featured_priority, image_webp,
                 svg_diagram_type, is_active, created_at, updated_at
          FROM parts
          WHERE id = :id
@@ -313,6 +322,15 @@ try {
     $updatedRow = $reloadStmt->fetch();
 
     $pdo->commit();
+
+    recordAdminLog(
+        $pdo,
+        (string) ($admin['email'] ?? 'admin@renoarman.com'),
+        'part_update',
+        'part',
+        (string) $partId,
+        sprintf('Updated part #%d fields: %s', $partId, implode(', ', array_keys($updates)))
+    );
 
     sendJson([
         'ok' => true,

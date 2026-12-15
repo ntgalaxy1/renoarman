@@ -91,6 +91,7 @@ $paymentMethod = in_array($rawPaymentMethod, ['online', 'cod', 'bank_transfer'],
 
 try {
     $pdo = getDbConnection();
+    ensureAdminSchema($pdo);
     $user = requireAuthenticatedUser($pdo, $lang);
     $userId = (int) $user['id'];
 
@@ -251,7 +252,8 @@ try {
     $orderStmt->bindValue(':subtotal', number_format($subtotal, 2, '.', ''), PDO::PARAM_STR);
     $orderStmt->bindValue(':shipping', number_format($shipping, 2, '.', ''), PDO::PARAM_STR);
     $orderStmt->bindValue(':total', number_format($totalAmount, 2, '.', ''), PDO::PARAM_STR);
-    $orderStmt->bindValue(':status', 'confirmed', PDO::PARAM_STR);
+    $initialOrderStatus = $paymentMethod === 'online' ? 'paid' : 'pending';
+    $orderStmt->bindValue(':status', $initialOrderStatus, PDO::PARAM_STR);
     $orderStmt->execute();
 
     $orderDbId = (int) $pdo->lastInsertId();
@@ -294,13 +296,47 @@ try {
         $syncStmt->execute();
     }
 
+    // Record payment transaction for Admin Payments Verification Ledger
+    $mappedPayMethod = match ($paymentMethod) {
+        'bank_transfer' => 'card_to_card',
+        'cod' => 'cod',
+        default => 'online_gateway',
+    };
+    $payRef = 'PAY-' . gmdate('Ymd') . '-' . random_int(100000, 999999);
+    $payTracking = 'TRK-' . random_int(10000000, 99999999);
+    $amountToman = (int) round($totalAmount * 65000);
+    $payStmt = $pdo->prepare(
+        'INSERT INTO payments (
+            order_id, user_id, reference_code, tracking_code,
+            amount_toman, amount_usd, payment_method,
+            payer_name, payer_mobile, payer_email, status
+         ) VALUES (
+            :order_id, :user_id, :reference_code, :tracking_code,
+            :amount_toman, :amount_usd, :payment_method,
+            :payer_name, :payer_mobile, :payer_email, :status
+         )'
+    );
+    $payStmt->execute([
+        ':order_id' => $orderDbId,
+        ':user_id' => $userId,
+        ':reference_code' => $payRef,
+        ':tracking_code' => $payTracking,
+        ':amount_toman' => $amountToman,
+        ':amount_usd' => number_format($totalAmount, 2, '.', ''),
+        ':payment_method' => $mappedPayMethod,
+        ':payer_name' => (string) $user['full_name'],
+        ':payer_mobile' => $finalMobile,
+        ':payer_email' => (string) $user['email'],
+        ':status' => 'pending',
+    ]);
+
     $pdo->commit();
 
     $createdAt = gmdate('c');
     $orderPayload = [
         'order_id' => $orderDbId,
         'order_number' => $orderNumber,
-        'status' => 'confirmed',
+        'status' => $initialOrderStatus,
         'customer_email' => (string) $user['email'],
         'customer_name' => (string) $user['full_name'],
         'customer_mobile' => $finalMobile,

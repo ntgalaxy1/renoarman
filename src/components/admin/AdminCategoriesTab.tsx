@@ -1,0 +1,614 @@
+import React, { useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Edit3,
+  Plus,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { CategoryRecord, Language, SvgDiagramType } from '../../types/store';
+import { sanitizeCategorySlug, STUDIO_VISUAL_PRESETS } from '../../utils/adminLogic';
+import { resolveUploadedPreviewImage } from '../../services/apiService';
+
+const StudioAutomotiveVector: React.FC<{ type: SvgDiagramType }> = ({ type }) => {
+  return (
+    <svg
+      viewBox="0 0 180 120"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className="w-full h-full"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={`goldRim-${type}`} x1="0" y1="0" x2="180" y2="120" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFE169" />
+          <stop offset="50%" stopColor="#F7C300" />
+          <stop offset="100%" stopColor="#C98A00" />
+        </linearGradient>
+        <linearGradient id={`steel-${type}`} x1="20" y1="15" x2="160" y2="105" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F4F4F5" />
+          <stop offset="55%" stopColor="#A1A1AA" />
+          <stop offset="100%" stopColor="#52525B" />
+        </linearGradient>
+      </defs>
+
+      {type === 'brakes' ? (
+        <g>
+          <circle cx="90" cy="60" r="42" fill="#18181B" stroke={`url(#steel-${type})`} strokeWidth="5" />
+          <circle cx="90" cy="60" r="30" stroke={`url(#goldRim-${type})`} strokeWidth="2.5" strokeDasharray="7 4" />
+          <circle cx="90" cy="60" r="14" fill="#0D0D0D" stroke="#D4D4D8" strokeWidth="3" />
+          <path d="M116 24 C132 34 138 50 135 72 L119 68 C122 54 118 42 108 35 Z" fill={`url(#goldRim-${type})`} />
+        </g>
+      ) : type === 'suspension' ? (
+        <g>
+          <rect x="83" y="16" width="14" height="88" rx="4" fill={`url(#steel-${type})`} />
+          <path d="M62 32 L118 42 L62 52 L118 62 L62 72 L118 82 L62 92" stroke={`url(#goldRim-${type})`} strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round" />
+          <rect x="70" y="14" width="40" height="10" rx="4" fill="#27272A" stroke={`url(#goldRim-${type})`} strokeWidth="2" />
+          <rect x="72" y="96" width="36" height="10" rx="4" fill="#27272A" stroke="#A1A1AA" strokeWidth="2" />
+        </g>
+      ) : type === 'clutch' ? (
+        <g>
+          <circle cx="90" cy="60" r="40" fill="#18181B" stroke={`url(#steel-${type})`} strokeWidth="4" />
+          <circle cx="90" cy="60" r="28" fill="#111113" stroke={`url(#goldRim-${type})`} strokeWidth="4" strokeDasharray="10 4" />
+          <circle cx="90" cy="60" r="12" fill="#0D0D0D" stroke="#F7C300" strokeWidth="2.5" />
+          <circle cx="90" cy="60" r="4" fill="#F7C300" />
+        </g>
+      ) : type === 'radiator' ? (
+        <g>
+          <rect x="34" y="24" width="112" height="72" rx="8" fill="#18181B" stroke={`url(#steel-${type})`} strokeWidth="4" />
+          <line x1="48" y1="38" x2="132" y2="38" stroke={`url(#goldRim-${type})`} strokeWidth="2.5" />
+          <line x1="48" y1="50" x2="132" y2="50" stroke="#A1A1AA" strokeWidth="2" />
+          <line x1="48" y1="62" x2="132" y2="62" stroke={`url(#goldRim-${type})`} strokeWidth="2.5" />
+          <line x1="48" y1="74" x2="132" y2="74" stroke="#A1A1AA" strokeWidth="2" />
+          <line x1="48" y1="84" x2="132" y2="84" stroke={`url(#goldRim-${type})`} strokeWidth="2.5" />
+          <rect x="128" y="14" width="14" height="10" rx="2" fill={`url(#goldRim-${type})`} />
+        </g>
+      ) : type === 'alternator' || type === 'ignition' ? (
+        <g>
+          <rect x="44" y="30" width="76" height="60" rx="14" fill="#18181B" stroke={`url(#steel-${type})`} strokeWidth="4" />
+          <rect x="120" y="44" width="18" height="32" rx="4" fill={`url(#goldRim-${type})`} />
+          <path d="M84 42 L72 62 H84 L78 80 L96 58 H84 Z" fill={`url(#goldRim-${type})`} />
+        </g>
+      ) : type === 'filters' ? (
+        <g>
+          <rect x="56" y="22" width="68" height="76" rx="10" fill="#18181B" stroke={`url(#steel-${type})`} strokeWidth="4" />
+          <rect x="64" y="34" width="52" height="52" rx="4" fill="#0D0D0D" stroke={`url(#goldRim-${type})`} strokeWidth="2" />
+          <line x1="76" y1="36" x2="76" y2="84" stroke="#F7C300" strokeWidth="2" opacity="0.8" />
+          <line x1="90" y1="36" x2="90" y2="84" stroke="#F7C300" strokeWidth="2" opacity="0.8" />
+          <line x1="104" y1="36" x2="104" y2="84" stroke="#F7C300" strokeWidth="2" opacity="0.8" />
+        </g>
+      ) : (
+        /* timing / turbo / default precision automotive gear & turbine */
+        <g>
+          <circle cx="72" cy="60" r="30" fill="#18181B" stroke={`url(#steel-${type})`} strokeWidth="4" />
+          <circle cx="72" cy="60" r="14" fill="#0D0D0D" stroke={`url(#goldRim-${type})`} strokeWidth="3" />
+          <circle cx="122" cy="60" r="18" fill="#18181B" stroke={`url(#steel-${type})`} strokeWidth="3.5" />
+          <circle cx="122" cy="60" r="6" fill={`url(#goldRim-${type})`} />
+          <path d="M72 30 L122 42 M72 90 L122 78" stroke={`url(#goldRim-${type})`} strokeWidth="3" strokeDasharray="6 3" />
+        </g>
+      )}
+    </svg>
+  );
+};
+
+export const StudioCategoryVisual: React.FC<{
+  imageWebp?: string | null;
+  accentIcon: SvgDiagramType;
+  alt: string;
+  className?: string;
+}> = ({ imageWebp, accentIcon, alt, className = 'w-full h-full' }) => {
+  const resolved = resolveUploadedPreviewImage(imageWebp);
+  if (resolved) {
+    return (
+      <img
+        src={resolved}
+        alt={alt}
+        width={400}
+        height={240}
+        loading="lazy"
+        decoding="async"
+        className={`${className} object-cover`}
+      />
+    );
+  }
+
+  // Cohesive Dark-Studio Matte Black (#0D0D0D) + Metallic Gold (#F7C300) Auto-Styled Visual
+  return (
+    <div
+      className={`${className} relative flex items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_50%_28%,rgba(247,195,0,0.22)_0%,rgba(22,22,26,0.96)_54%,#0D0D0D_100%)]`}
+    >
+      <div className="pointer-events-none absolute inset-x-4 bottom-2 h-3 rounded-full bg-[#F7C300]/25 blur-md" />
+      <div className="w-[78%] h-[78%] drop-shadow-[0_6px_14px_rgba(247,195,0,0.3)]">
+        <StudioAutomotiveVector type={accentIcon} />
+      </div>
+    </div>
+  );
+};
+
+interface AdminCategoriesTabProps {
+  lang: Language;
+  categories: CategoryRecord[];
+  onSaveCategory: (cat: {
+    id?: number;
+    slug: string;
+    name: { fa: string; tr: string; en: string };
+    imageWebp?: string | null;
+    accentIcon: SvgDiagramType;
+    sortOrder: number;
+    isActive: boolean;
+  }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onDeleteCategory: (id: number) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onUploadWebp: (file: File) => Promise<{ ok: boolean; url?: string; error?: string }>;
+  onToast: (msg: string) => void;
+  onError: (msg: string) => void;
+}
+
+export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
+  lang,
+  categories,
+  onSaveCategory,
+  onDeleteCategory,
+  onUploadWebp,
+  onToast,
+  onError,
+}) => {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<number | undefined>(undefined);
+  const [slug, setSlug] = useState('');
+  const [nameFa, setNameFa] = useState('');
+  const [nameTr, setNameTr] = useState('');
+  const [nameEn, setNameEn] = useState('');
+  const [imageWebp, setImageWebp] = useState<string | null>('/assets/renault/cat_suspension.webp');
+  const [accentIcon, setAccentIcon] = useState<SvgDiagramType>('suspension');
+  const [sortOrder, setSortOrder] = useState(10);
+  const [isActive, setIsActive] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [busyId, setBusyId] = useState<number | null>(null);
+
+  const openCreate = () => {
+    setEditingId(undefined);
+    setSlug('');
+    setNameFa('');
+    setNameTr('');
+    setNameEn('');
+    setImageWebp(null);
+    setAccentIcon('turbo');
+    setSortOrder(categories.length + 1);
+    setIsActive(true);
+    setModalOpen(true);
+  };
+
+  const openEdit = (cat: CategoryRecord) => {
+    setEditingId(cat.id);
+    setSlug(cat.slug);
+    setNameFa(cat.name.fa);
+    setNameTr(cat.name.tr);
+    setNameEn(cat.name.en);
+    setImageWebp(cat.imageWebp ?? null);
+    setAccentIcon(cat.accentIcon || 'timing');
+    setSortOrder(cat.sortOrder);
+    setIsActive(cat.isActive);
+    setModalOpen(true);
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    try {
+      const res = await onUploadWebp(file);
+      if (!res.ok || !res.url) {
+        onError(res.error || 'WebP upload failed.');
+      } else {
+        setImageWebp(res.url);
+        onToast(lang === 'fa' ? 'تصویر WebP با موفقیت آپلود شد.' : 'WebP image uploaded.');
+      }
+    } finally {
+      setUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const resolvedSlug = sanitizeCategorySlug(slug || nameEn);
+    if (!resolvedSlug) {
+      onError(
+        lang === 'fa'
+          ? 'شناسه انگلیسی (Slug) معتبر برای دسته‌بندی وارد کنید (مثال: sensors-ecu).'
+          : 'Enter a valid lowercase slug (e.g. sensors-ecu).'
+      );
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await onSaveCategory({
+        id: editingId,
+        slug: resolvedSlug,
+        name: {
+          fa: nameFa.trim(),
+          tr: nameTr.trim() || nameEn.trim() || nameFa.trim(),
+          en: nameEn.trim() || nameFa.trim(),
+        },
+        imageWebp,
+        accentIcon,
+        sortOrder,
+        isActive,
+      });
+      if (!res.ok) {
+        onError(res.error || 'Failed to save category.');
+        return;
+      }
+      setModalOpen(false);
+      onToast(
+        res.message ||
+          (lang === 'fa'
+            ? 'دسته‌بندی ذخیره شد و بلافاصله در فروشگاه اعمال گردید.'
+            : 'Category saved and synced to storefront.')
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleReorder = async (cat: CategoryRecord, direction: -1 | 1) => {
+    setBusyId(cat.id);
+    try {
+      const nextSort = Math.max(1, cat.sortOrder + direction);
+      const res = await onSaveCategory({
+        id: cat.id,
+        slug: cat.slug,
+        name: cat.name,
+        imageWebp: cat.imageWebp,
+        accentIcon: cat.accentIcon,
+        sortOrder: nextSort,
+        isActive: cat.isActive,
+      });
+      if (res.ok) {
+        onToast(lang === 'fa' ? 'ترتیب نمایش دسته‌بندی به‌روز شد.' : 'Category order updated.');
+      } else if (res.error) {
+        onError(res.error);
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (cat: CategoryRecord) => {
+    setBusyId(cat.id);
+    try {
+      const res = await onDeleteCategory(cat.id);
+      if (res.ok) {
+        onToast(res.message || (lang === 'fa' ? 'دسته‌بندی حذف شد.' : 'Category deleted.'));
+      } else {
+        onError(res.error || 'Cannot delete category.');
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <section data-testid="admin-categories-tab" className="space-y-4 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111622] border border-slate-800 rounded-2xl p-4 min-w-0">
+        <div className="min-w-0">
+          <h2 className="text-sm sm:text-base font-black text-white">
+            {lang === 'fa'
+              ? 'مدیریت دسته‌بندی‌ها و اقلام فروشگاه (همگام‌سازی زنده)'
+              : lang === 'tr'
+              ? 'Kategori & Parça Grupları Yönetimi (Canlı Senkronizasyon)'
+              : 'Dynamic Categories & Items Management (Live Storefront Sync)'}
+          </h2>
+          <p className="text-xs text-slate-400">
+            {lang === 'fa'
+              ? 'ثبت، ویرایش، مرتب‌سازی یا حذف دسته‌بندی‌ها با ظاهر استودیویی یکپارچه مشکی و طلایی (#0D0D0D / #F7C300)'
+              : lang === 'tr'
+              ? 'Koyu stüdyo siyah-altın görsel uyumuyla kategorileri ekleyin, düzenleyin, sıralayın veya silin'
+              : 'Add, edit, reorder, or delete categories with cohesive dark-studio black & gold visuals'}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={openCreate}
+          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl btn-3d-amber text-xs font-extrabold cursor-pointer shrink-0"
+        >
+          <Plus className="w-4 h-4 stroke-[2.5]" />
+          <span>
+            {lang === 'fa'
+              ? 'افزودن دسته‌بندی جدید'
+              : lang === 'tr'
+              ? 'Yeni Kategori Ekle'
+              : 'Add Category'}
+          </span>
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 min-w-0">
+        {categories.map((cat) => (
+          <div
+            key={cat.id}
+            className="rounded-2xl bg-[#0D0D0D] border border-slate-800 hover:border-[#F7C300]/50 transition-colors overflow-hidden flex flex-col min-w-0"
+          >
+            <div className="relative h-36 w-full bg-[#0D0D0D] border-b border-slate-800/80 overflow-hidden">
+              <StudioCategoryVisual
+                imageWebp={cat.imageWebp}
+                accentIcon={cat.accentIcon}
+                alt={cat.name[lang]}
+              />
+              <div className="absolute top-2.5 start-2.5 flex items-center gap-1.5">
+                <span dir="ltr" className="px-2 py-0.5 rounded bg-black/80 border border-[#F7C300]/40 text-[#F7C300] font-mono text-[10px] font-bold">
+                  #{cat.sortOrder} · {cat.slug}
+                </span>
+                {!cat.isActive && (
+                  <span className="px-2 py-0.5 rounded bg-rose-950/90 text-rose-300 text-[10px] font-bold">
+                    {lang === 'fa' ? 'مخفی' : 'Hidden'}
+                  </span>
+                )}
+              </div>
+              <div className="absolute bottom-2 end-2 px-2 py-0.5 rounded bg-black/80 text-slate-200 text-[10px] font-bold">
+                {cat.partsCount ?? 0} {lang === 'fa' ? 'قطعه' : 'parts'}
+              </div>
+            </div>
+
+            <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-black text-white">{cat.name.fa}</h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  {cat.name.tr} · {cat.name.en}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={busyId === cat.id}
+                    onClick={() => handleReorder(cat, -1)}
+                    aria-label="Move up"
+                    className="p-1.5 rounded-lg bg-[#161B26] border border-slate-700 text-slate-200 hover:border-[#F7C300] cursor-pointer disabled:opacity-40"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === cat.id}
+                    onClick={() => handleReorder(cat, 1)}
+                    aria-label="Move down"
+                    className="p-1.5 rounded-lg bg-[#161B26] border border-slate-700 text-slate-200 hover:border-[#F7C300] cursor-pointer disabled:opacity-40"
+                  >
+                    <ArrowDown className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => openEdit(cat)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-bold cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5 text-[#F7C300]" />
+                    <span>{lang === 'fa' ? 'ویرایش' : 'Edit'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === cat.id}
+                    onClick={() => handleDelete(cat)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900/70 border border-rose-700/50 text-rose-200 text-xs font-bold cursor-pointer disabled:opacity-40"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{lang === 'fa' ? 'حذف' : 'Delete'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Create / Edit Category Modal */}
+      {modalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+        >
+          <div className="w-full max-w-xl rounded-2xl bg-[#111622] border border-[#F7C300]/45 p-5 space-y-4 shadow-2xl my-auto">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm sm:text-base font-black text-white">
+                {editingId
+                  ? lang === 'fa'
+                    ? 'ویرایش دسته‌بندی'
+                    : 'Edit Category'
+                  : lang === 'fa'
+                  ? 'ثبت دسته‌بندی جدید با ظاهر استودیویی'
+                  : 'Create New Category'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">
+                    {lang === 'fa' ? 'نام فارسی دسته‌بندی *' : 'Persian Name *'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={nameFa}
+                    onChange={(e) => setNameFa(e.target.value)}
+                    placeholder="برق و سنسور"
+                    className="w-full rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2 text-white focus:border-[#F7C300] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">
+                    {lang === 'fa' ? 'نام انگلیسی *' : 'English Name *'}
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    required
+                    value={nameEn}
+                    onChange={(e) => {
+                      setNameEn(e.target.value);
+                      if (!editingId && !slug) {
+                        setSlug(sanitizeCategorySlug(e.target.value));
+                      }
+                    }}
+                    placeholder="Electrical & Sensors"
+                    className="w-full rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2 text-white focus:border-[#F7C300] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">
+                    {lang === 'fa' ? 'نام ترکی استانبولی' : 'Turkish Name'}
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={nameTr}
+                    onChange={(e) => setNameTr(e.target.value)}
+                    placeholder="Elektrik ve Sensörler"
+                    className="w-full rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2 text-white focus:border-[#F7C300] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">
+                    {lang === 'fa' ? 'شناسه یکتا (Slug انگلیسی)' : 'Category Slug (a-z, 0-9, -)'}
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    required
+                    value={slug}
+                    onChange={(e) => setSlug(e.target.value)}
+                    placeholder="sensors-electrical"
+                    className="w-full rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2 font-mono text-white focus:border-[#F7C300] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Cohesive Dark-Studio Visual Studio Preview + Selector + WebP Upload */}
+              <div className="rounded-xl bg-[#090C12] border border-slate-800 p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[#F7C300] flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>
+                      {lang === 'fa'
+                        ? 'تصویر استودیویی کارت دسته‌بندی (مشکی مات + طلایی رنو)'
+                        : 'Dark-Studio Category Visual (#0D0D0D + Gold Rim)'}
+                    </span>
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer">
+                    <Upload className="w-3.5 h-3.5 text-[#F7C300]" />
+                    <span>{uploading ? '...' : lang === 'fa' ? 'آپلود WebP' : 'Upload WebP'}</span>
+                    <input
+                      type="file"
+                      accept="image/webp,.webp"
+                      onChange={handleFileUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+                  <div className="h-28 rounded-xl overflow-hidden border border-[#F7C300]/40 bg-[#0D0D0D]">
+                    <StudioCategoryVisual
+                      imageWebp={imageWebp}
+                      accentIcon={accentIcon}
+                      alt={nameFa || nameEn || 'Preview'}
+                    />
+                  </div>
+                  <div className="sm:col-span-2 grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                    {STUDIO_VISUAL_PRESETS.map((preset) => {
+                      const active =
+                        preset.imageWebp === imageWebp && preset.accentIcon === accentIcon;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            setImageWebp(preset.imageWebp);
+                            setAccentIcon(preset.accentIcon);
+                          }}
+                          className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold text-start truncate cursor-pointer ${
+                            active
+                              ? 'border-[#F7C300] bg-[#F7C300]/15 text-[#F7C300]'
+                              : 'border-slate-800 bg-[#111622] text-slate-300 hover:border-slate-600'
+                          }`}
+                        >
+                          {preset.label[lang]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <label className="flex items-center gap-2 text-slate-300 font-bold">
+                    <span>{lang === 'fa' ? 'ترتیب نمایش:' : 'Sort Order:'}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={999}
+                      dir="ltr"
+                      value={sortOrder}
+                      onChange={(e) => setSortOrder(Number(e.target.value) || 0)}
+                      className="w-20 rounded-lg bg-[#090C12] border border-slate-700 px-2.5 py-1.5 font-mono text-white"
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-slate-300 font-bold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isActive}
+                      onChange={(e) => setIsActive(e.target.checked)}
+                      className="accent-[#F7C300]"
+                    />
+                    <span>{lang === 'fa' ? 'نمایش در فروشگاه' : 'Visible in Storefront'}</span>
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="px-4 py-2 rounded-xl btn-3d-dark font-bold cursor-pointer"
+                  >
+                    {lang === 'fa' ? 'انصراف' : 'Cancel'}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="px-5 py-2 rounded-xl btn-3d-amber font-extrabold cursor-pointer disabled:opacity-60"
+                  >
+                    {saving
+                      ? lang === 'fa'
+                        ? 'در حال ذخیره...'
+                        : 'Saving...'
+                      : lang === 'fa'
+                      ? 'ذخیره دسته‌بندی'
+                      : 'Save Category'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

@@ -1,16 +1,14 @@
 # ==============================================================================
-# RENOARMAN / Renohadaf — Production Apache / cPanel Routing, Caching & Security
-# Extract release archive directly into public_html
+# RENOARMAN — Safe cPanel / DirectAdmin / Apache / LiteSpeed Configuration
+# Extract renoarman-web-release.zip directly into public_html
 # ==============================================================================
 
-Options -Indexes -MultiViews
-RewriteEngine On
-RewriteBase /
+DirectoryIndex index.html
 
 # ------------------------------------------------------------------------------
-# 1. Security: Block dotfiles, database dumps, examples, and Android keystores
+# 1. Security: Block sensitive files (safe across Apache 2.2 / 2.4 / LiteSpeed)
 # ------------------------------------------------------------------------------
-<FilesMatch "(^\.(?!well-known)|\.env|\.sql$|\.example$|\.md$|\.properties$|\.jks$|\.keystore$|composer\.(json|lock)$|package(-lock)?\.json$)">
+<FilesMatch "^(\.htaccess|\.htpasswd|\.env.*|.*\.sql|.*\.example|.*\.md|.*\.properties|.*\.jks|.*\.keystore|composer\.(json|lock)|package(-lock)?\.json)$">
   <IfModule mod_authz_core.c>
     Require all denied
   </IfModule>
@@ -20,27 +18,39 @@ RewriteBase /
   </IfModule>
 </FilesMatch>
 
-RewriteRule ^database/ - [F,L]
-
 # ------------------------------------------------------------------------------
-# 2. Baseline Security & MIME Headers
+# 2. MIME Types & Security Headers
 # ------------------------------------------------------------------------------
-<IfModule mod_headers.c>
-  Header always set X-Content-Type-Options "nosniff"
-  Header always set X-Frame-Options "SAMEORIGIN"
-  Header always set Referrer-Policy "strict-origin-when-cross-origin"
-  Header always set Permissions-Policy "geolocation=(), microphone=(), camera=()"
-</IfModule>
-
 <IfModule mod_mime.c>
+  AddType application/javascript .js .mjs
+  AddType text/css .css
   AddType application/manifest+json .webmanifest
   AddType application/json .json
   AddType image/webp .webp
   AddType image/svg+xml .svg
 </IfModule>
 
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set X-Frame-Options "SAMEORIGIN"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+
+  # Never stale-cache SPA entry point, service worker, or PWA manifest
+  <FilesMatch "^(index\.html|sw\.js|manifest\.webmanifest|assetlinks\.json)$">
+    Header set Cache-Control "no-cache, no-store, must-revalidate"
+  </FilesMatch>
+  # Immutable cache only for content-hashed Vite JS/CSS bundles
+  <FilesMatch "\.(js|css)$">
+    Header set Cache-Control "public, max-age=31536000, immutable"
+  </FilesMatch>
+  # Revalidate unhashed media assets promptly after new cPanel releases
+  <FilesMatch "\.(webp|png|svg|woff2)$">
+    Header set Cache-Control "public, max-age=3600, must-revalidate"
+  </FilesMatch>
+</IfModule>
+
 # ------------------------------------------------------------------------------
-# 3. Bandwidth Optimization: Gzip Compression & Smart Cache Control
+# 3. Compression & Cache Expiry
 # ------------------------------------------------------------------------------
 <IfModule mod_deflate.c>
   AddOutputFilterByType DEFLATE text/html text/plain text/css application/javascript text/javascript application/json application/manifest+json image/svg+xml
@@ -48,39 +58,35 @@ RewriteRule ^database/ - [F,L]
 
 <IfModule mod_expires.c>
   ExpiresActive On
-  ExpiresByType image/webp "access plus 1 year"
-  ExpiresByType image/png "access plus 1 year"
-  ExpiresByType image/svg+xml "access plus 1 year"
+  ExpiresByType image/webp "access plus 1 hour"
+  ExpiresByType image/png "access plus 1 hour"
+  ExpiresByType image/svg+xml "access plus 1 hour"
   ExpiresByType text/css "access plus 1 year"
   ExpiresByType application/javascript "access plus 1 year"
   ExpiresByType text/html "access plus 0 seconds"
   ExpiresByType application/manifest+json "access plus 0 seconds"
 </IfModule>
 
-<IfModule mod_headers.c>
-  # Never stale-cache SPA entry point, service worker, or PWA manifest
-  <FilesMatch "^(index\.html|sw\.js|manifest\.webmanifest|assetlinks\.json)$">
-    Header set Cache-Control "no-cache, no-store, must-revalidate"
-  </FilesMatch>
-  # Immutable cache for Vite hashed assets and optimized WebP media
-  <FilesMatch "\.(webp|png|svg|woff2)$">
-    Header set Cache-Control "public, max-age=31536000, immutable"
-  </FilesMatch>
+# ------------------------------------------------------------------------------
+# 4. SPA & API Routing (Wrapped safely in mod_rewrite)
+# ------------------------------------------------------------------------------
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+
+  # Block direct HTTP access to database/ folder
+  RewriteRule ^database/ - [F,L]
+
+  # Pass Authorization header through to PHP-FPM / CGI for Bearer tokens
+  RewriteCond %{HTTP:Authorization} ^(.*)
+  RewriteRule .* - [E=HTTP_AUTHORIZATION:%1]
+
+  # Do not rewrite real files, directories, PHP API endpoints, or Asset Links
+  RewriteCond %{REQUEST_URI} ^/api/ [NC,OR]
+  RewriteCond %{REQUEST_URI} ^/\.well-known/ [NC,OR]
+  RewriteCond %{REQUEST_FILENAME} -f [OR]
+  RewriteCond %{REQUEST_FILENAME} -d
+  RewriteRule ^ - [L]
+
+  # Rewrite frontend SPA routes (/ and /admin) to index.html
+  RewriteRule ^ index.html [L]
 </IfModule>
-
-# ------------------------------------------------------------------------------
-# 4. API & SPA Routing (Preserve /api/* PHP endpoints and /.well-known/*)
-# ------------------------------------------------------------------------------
-# Pass Authorization header through to PHP-FPM / CGI for Bearer tokens
-RewriteCond %{HTTP:Authorization} ^(.*)
-RewriteRule .* - [e=HTTP_AUTHORIZATION:%1]
-
-# Do not rewrite real files, directories, PHP API endpoints, or Asset Links
-RewriteCond %{REQUEST_URI} ^/api/ [NC,OR]
-RewriteCond %{REQUEST_URI} ^/\.well-known/ [NC,OR]
-RewriteCond %{REQUEST_FILENAME} -f [OR]
-RewriteCond %{REQUEST_FILENAME} -d
-RewriteRule ^ - [L]
-
-# Rewrite all frontend routes (/ and /admin) to React SPA entry point
-RewriteRule ^ index.html [L]

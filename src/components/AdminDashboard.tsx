@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   ArrowLeft,
   ArrowRight,
@@ -7,14 +8,16 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  CreditCard,
   Download,
   Edit3,
   ExternalLink,
-  Layers,
-  Lock,
+  FolderKanban,
   LogOut,
   Package,
+  Percent,
   Plus,
+  Printer,
   RefreshCw,
   RotateCcw,
   Save,
@@ -23,22 +26,32 @@ import {
   ShieldCheck,
   ShoppingBag,
   Trash2,
+  Truck,
   Type,
+  Upload,
+  Users,
   X,
 } from 'lucide-react';
 import {
+  AdminLogRecord,
   AdminPagination,
   AdminPartValidationResult,
+  AdminUserDirectoryRecord,
+  BulkPricingRule,
+  CategoryRecord,
   CustomerOrder,
   Language,
   OrderStatus,
   PartCategoryId,
+  PaymentRecord,
+  PaymentVerificationStatus,
   RenaultModelId,
   SparePart,
   SupplierInquiryRecord,
   SupplierStatus,
+  SvgDiagramType,
 } from '../types/store';
-import { PART_CATEGORIES, RENAULT_MODELS } from '../data/renaultParts';
+import { RENAULT_MODELS } from '../data/renaultParts';
 import {
   formatPriceByLanguage,
   getDirectionForLanguage,
@@ -46,11 +59,27 @@ import {
   SUPPLIER_STATUS_ALLOWLIST,
   validateAdminPartInput,
 } from '../utils/storeLogic';
+import { buildCsvContent, computeAdminKpis } from '../utils/adminLogic';
 import { FontCombinationMode, LatinFontMode } from '../utils/fontPairing';
-import { API_CONFIG } from '../services/apiService';
+import { API_CONFIG, resolveUploadedPreviewImage } from '../services/apiService';
 import { RenoArmanCombinedLogo } from './Header';
+import { AdminAuthGate, AdminPasswordChangeCard } from './admin/AdminAuthGate';
+import { AdminUsersTab } from './admin/AdminUsersTab';
+import { AdminCategoriesTab } from './admin/AdminCategoriesTab';
+import { AdminBulkPricingModal } from './admin/AdminBulkPricingModal';
+import { AdminPaymentsTab } from './admin/AdminPaymentsTab';
+import { AdminShippingLabelModal } from './admin/AdminShippingLabelModal';
+import { AdminLogsTab } from './admin/AdminLogsTab';
 
-export type AdminTabId = 'catalog' | 'orders' | 'suppliers' | 'settings';
+export type AdminTabId =
+  | 'catalog'
+  | 'categories'
+  | 'orders'
+  | 'payments'
+  | 'users'
+  | 'suppliers'
+  | 'logs'
+  | 'settings';
 
 export interface AdminMutationOutcome {
   ok: boolean;
@@ -73,12 +102,13 @@ const PRODUCT_WEBP_ASSETS = [
 ];
 
 const ORDER_STATUS_LABELS: Record<OrderStatus, { fa: string; tr: string; en: string }> = {
-  pending: { fa: 'در انتظار تایید (Pending)', tr: 'Beklemede (Pending)', en: 'Pending' },
-  confirmed: { fa: 'تایید شده (Confirmed)', tr: 'Onaylandı (Confirmed)', en: 'Confirmed' },
+  pending: { fa: 'در انتظار بررسی (Pending)', tr: 'Beklemede (Pending)', en: 'Pending' },
+  paid: { fa: 'پرداخت‌شده (Paid)', tr: 'Ödendi (Paid)', en: 'Paid' },
+  confirmed: { fa: 'نهایی‌شده و آماده ارسال (Confirmed)', tr: 'Onaylandı / Sevke Hazır', en: 'Confirmed / Ready to Ship' },
   preparing: { fa: 'در حال آماده‌سازی انبار', tr: 'Hazırlanıyor (Preparing)', en: 'Preparing Dispatch' },
   processing: { fa: 'در حال پردازش (Processing)', tr: 'İşleniyor (Processing)', en: 'Processing' },
-  shipped: { fa: 'ارسال شده (Shipped)', tr: 'Kargolandı (Shipped)', en: 'Shipped' },
-  delivered: { fa: 'تحویل داده شده (Delivered)', tr: 'Teslim Edildi (Delivered)', en: 'Delivered' },
+  shipped: { fa: 'ارسال شده با کد رهگیری (Shipped)', tr: 'Kargolandı (Shipped)', en: 'Shipped' },
+  delivered: { fa: 'تحویل‌شده (Delivered)', tr: 'Teslim Edildi (Delivered)', en: 'Delivered' },
   cancelled: { fa: 'لغو شده (Cancelled)', tr: 'İptal Edildi (Cancelled)', en: 'Cancelled' },
 };
 
@@ -89,18 +119,45 @@ const SUPPLIER_STATUS_LABELS: Record<SupplierStatus, { fa: string; tr: string; e
   rejected: { fa: 'رد شده', tr: 'Reddedildi', en: 'Rejected' },
 };
 
+function triggerCsvDownload(filename: string, csvContent: string) {
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 interface AdminDashboardProps {
   lang: Language;
   onSelectLang: (lang: Language) => void;
   catalog: SparePart[];
+  categories: CategoryRecord[];
   orders: CustomerOrder[];
   ordersPagination: AdminPagination;
   orderStatusFilter: OrderStatus | 'all';
+  ordersSearch: string;
+  users: AdminUserDirectoryRecord[];
+  usersPagination: AdminPagination;
+  usersSearch: string;
+  payments: PaymentRecord[];
+  paymentsStatusFilter: PaymentVerificationStatus | 'all';
+  paymentsSearch: string;
+  paymentsSummary: {
+    verifiedRevenueToman: number;
+    verifiedRevenueUsd: number;
+    pendingCount: number;
+    approvedCount: number;
+  };
+  logs: AdminLogRecord[];
+  logsEntityFilter: string;
   suppliers: SupplierInquiryRecord[];
   suppliersPagination: AdminPagination;
   supplierStatusFilter: SupplierStatus | 'all';
   isLoadingData: boolean;
   isAdminAuthRequired: boolean;
+  needsAdminSetup: boolean;
   adminEmail: string | null;
   fontComboMode: FontCombinationMode;
   latinFontMode: LatinFontMode;
@@ -112,6 +169,17 @@ interface AdminDashboardProps {
     password?: string;
     passcode?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onAdminSetup: (input: {
+    email: string;
+    fullName: string;
+    password: string;
+    confirmPassword: string;
+  }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onChangeAdminPassword: (input: {
+    currentPassword: string;
+    newPassword: string;
+    confirmPassword: string;
+  }) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onAdminLogout: () => void;
   onRefreshAdminData: () => Promise<void>;
   onCreatePart: (part: SparePart) => Promise<AdminMutationOutcome>;
@@ -119,11 +187,47 @@ interface AdminDashboardProps {
   onDeletePart: (part: SparePart) => Promise<AdminMutationOutcome>;
   onUpdatePriceStock: (
     part: SparePart,
-    updates: { priceUsd?: number; priceToman?: number; stockCount?: number }
+    updates: { priceUsd?: number; priceToman?: number; stockCount?: number; callForPrice?: boolean }
   ) => Promise<AdminMutationOutcome>;
+  onBulkUpdatePricing: (
+    rule: BulkPricingRule
+  ) => Promise<{ ok: boolean; affectedCount?: number; message?: string; error?: string }>;
   onResetCatalog: () => void;
-  onUpdateOrderStatus: (order: CustomerOrder, status: OrderStatus) => Promise<AdminMutationOutcome>;
+  onSaveCategory: (cat: {
+    id?: number;
+    slug: string;
+    name: { fa: string; tr: string; en: string };
+    imageWebp?: string | null;
+    accentIcon: SvgDiagramType;
+    sortOrder: number;
+    isActive: boolean;
+  }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onDeleteCategory: (id: number) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onUploadWebp: (
+    file: File,
+    kind: 'part' | 'category'
+  ) => Promise<{ ok: boolean; url?: string; error?: string }>;
+  onUpdateOrderStatus: (
+    order: CustomerOrder,
+    status: OrderStatus,
+    trackingCode?: string
+  ) => Promise<AdminMutationOutcome>;
   onFilterOrders: (status: OrderStatus | 'all', page: number) => void;
+  onSearchOrders: (q: string) => void;
+  onSearchUsers: (q: string) => void;
+  onPageUsers: (page: number) => void;
+  onResetUserPassword: (
+    user: AdminUserDirectoryRecord,
+    temporaryPassword: string
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onFilterPaymentsStatus: (status: PaymentVerificationStatus | 'all') => void;
+  onSearchPayments: (q: string) => void;
+  onVerifyPayment: (
+    paymentId: number,
+    action: 'approve' | 'reject',
+    notes: string
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onFilterLogsEntity: (entity: string) => void;
   onUpdateSupplierStatus: (
     supplier: SupplierInquiryRecord,
     status: SupplierStatus
@@ -138,14 +242,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   lang,
   onSelectLang,
   catalog,
+  categories,
   orders,
   ordersPagination,
   orderStatusFilter,
+  ordersSearch,
+  users,
+  usersPagination,
+  usersSearch,
+  payments,
+  paymentsStatusFilter,
+  paymentsSearch,
+  paymentsSummary,
+  logs,
+  logsEntityFilter,
   suppliers,
   suppliersPagination,
   supplierStatusFilter,
   isLoadingData,
   isAdminAuthRequired,
+  needsAdminSetup,
   adminEmail,
   fontComboMode,
   latinFontMode,
@@ -153,15 +269,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   loadedIranSansName,
   onNavigateStorefront,
   onAdminLogin,
+  onAdminSetup,
+  onChangeAdminPassword,
   onAdminLogout,
   onRefreshAdminData,
   onCreatePart,
   onUpdatePart,
   onDeletePart,
   onUpdatePriceStock,
+  onBulkUpdatePricing,
   onResetCatalog,
+  onSaveCategory,
+  onDeleteCategory,
+  onUploadWebp,
   onUpdateOrderStatus,
   onFilterOrders,
+  onSearchOrders,
+  onSearchUsers,
+  onPageUsers,
+  onResetUserPassword,
+  onFilterPaymentsStatus,
+  onSearchPayments,
+  onVerifyPayment,
+  onFilterLogsEntity,
   onUpdateSupplierStatus,
   onFilterSuppliers,
   onChangeFontComboMode,
@@ -171,28 +301,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const dir = getDirectionForLanguage(lang);
   const [activeTab, setActiveTab] = useState<AdminTabId>('catalog');
   const [adminSearch, setAdminSearch] = useState('');
+  const [catalogCategoryFilter, setCatalogCategoryFilter] = useState<string>('all');
+  const [catalogModelFilter, setCatalogModelFilter] = useState<RenaultModelId>('all');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  // Admin Login Form (shown only when live PHP API requires Bearer authentication)
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [loginPasscode, setLoginPasscode] = useState('');
-  const [loginMode, setLoginMode] = useState<'account' | 'passcode'>('account');
-  const [loginBusy, setLoginBusy] = useState(false);
-  const [loginError, setLoginError] = useState<string | null>(null);
-
-  // Quick inline edits map for price/stock
+  // Quick inline edits map for price/stock/callForPrice
   const [inlineDrafts, setInlineDrafts] = useState<
-    Record<string, { priceUsd: string; priceToman: string; stockCount: string }>
+    Record<string, { priceUsd: string; priceToman: string; stockCount: string; callForPrice: boolean }>
   >({});
+
+  // Tracking code drafts per order
+  const [trackingDrafts, setTrackingDrafts] = useState<Record<string, string>>({});
+  const [printOrder, setPrintOrder] = useState<CustomerOrder | null>(null);
+  const [isBulkPricingOpen, setIsBulkPricingOpen] = useState(false);
 
   // Full Create/Edit Modal State
   const [editingPart, setEditingPart] = useState<SparePart | null>(null);
   const [isCreatingNewPart, setIsCreatingNewPart] = useState(true);
   const [isPartModalOpen, setIsPartModalOpen] = useState(false);
   const [modalSaving, setModalSaving] = useState(false);
+  const [uploadingPartWebp, setUploadingPartWebp] = useState(false);
   const [modalFieldErrors, setModalFieldErrors] = useState<AdminPartValidationResult['errors']>({});
   const [modalError, setModalError] = useState<string | null>(null);
 
@@ -201,7 +331,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setSavedNotice(msg);
     setTimeout(() => {
       setSavedNotice((prev) => (prev === msg ? null : prev));
-    }, 3200);
+    }, 3500);
   };
 
   const showError = (msg: string) => {
@@ -211,40 +341,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const twelveModels = useMemo(() => RENAULT_MODELS.filter((m) => m.id !== 'all'), []);
   const selectableCategories = useMemo(
-    () => PART_CATEGORIES.filter((c) => c.id !== 'all'),
-    []
+    () => categories.map((c) => ({ id: c.slug, name: c.name })),
+    [categories]
   );
 
   const filteredCatalog = useMemo(() => {
     const q = adminSearch.trim().toLowerCase();
-    if (!q) return catalog;
-    return catalog.filter(
-      (p) =>
+    return catalog.filter((p) => {
+      if (catalogCategoryFilter !== 'all' && p.category !== catalogCategoryFilter) return false;
+      if (
+        catalogModelFilter !== 'all' &&
+        !p.compatibleModels.includes(catalogModelFilter as Exclude<RenaultModelId, 'all'>)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         p.oemCode.toLowerCase().includes(q) ||
         p.name.fa.toLowerCase().includes(q) ||
         p.name.tr.toLowerCase().includes(q) ||
         p.name.en.toLowerCase().includes(q)
-    );
-  }, [catalog, adminSearch]);
+      );
+    });
+  }, [catalog, adminSearch, catalogCategoryFilter, catalogModelFilter]);
 
-  const lowStockCount = useMemo(
-    () => catalog.filter((p) => p.stockCount <= 15).length,
-    [catalog]
+  const kpis = useMemo(
+    () =>
+      computeAdminKpis({
+        usersCount: usersPagination.totalItems || users.length,
+        parts: catalog,
+        orders,
+        payments,
+      }),
+    [usersPagination.totalItems, users.length, catalog, orders, payments]
   );
-  const pendingSuppliersCount = useMemo(
-    () => suppliers.filter((s) => s.status === 'pending').length,
-    [suppliers]
+
+  const verifiedRevenueToman = Math.max(
+    kpis.verifiedRevenueToman || 0,
+    paymentsSummary.verifiedRevenueToman || 0
+  );
+  const verifiedRevenueUsd = Math.max(
+    kpis.verifiedRevenueUsd || 0,
+    paymentsSummary.verifiedRevenueUsd || 0
+  );
+  const pendingPaymentsCount = Math.max(
+    kpis.pendingPayments || 0,
+    paymentsSummary.pendingCount || 0
   );
 
   const openNewPartModal = () => {
     setIsCreatingNewPart(true);
     setModalFieldErrors({});
     setModalError(null);
+    const defaultCategory = selectableCategories[0]?.id || 'engine';
     setEditingPart({
       id: `ren-${Date.now()}`,
       oemCode: '',
       crossRefCodes: [],
-      category: 'engine',
+      category: defaultCategory,
       compatibleModels: ['l90', 'sandero', 'megane'],
       engineCodes: ['K4M 1.6 16V'],
       name: { fa: '', tr: '', en: '' },
@@ -257,6 +411,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ],
       priceUsd: 55,
       priceToman: 2400000,
+      callForPrice: false,
       stockCount: 10,
       origin: {
         fa: 'اصلی فرانسه (Renault OEM)',
@@ -276,6 +431,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setModalError(null);
     setEditingPart(JSON.parse(JSON.stringify(part)) as SparePart);
     setIsPartModalOpen(true);
+  };
+
+  const handleUploadPartImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingPart) return;
+    setUploadingPartWebp(true);
+    setModalError(null);
+    try {
+      const res = await onUploadWebp(file, 'part');
+      if (!res.ok || !res.url) {
+        setModalError(res.error || 'WebP upload failed.');
+      } else {
+        setEditingPart({ ...editingPart, imageUrl: res.url });
+        showToast(lang === 'fa' ? 'تصویر WebP کالا با موفقیت آپلود شد.' : 'Part WebP photo uploaded.');
+      }
+    } finally {
+      setUploadingPartWebp(false);
+      e.target.value = '';
+    }
   };
 
   const handleSavePartModal = async (e: React.FormEvent) => {
@@ -356,38 +530,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const handleAdminSignInSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoginError(null);
-    setLoginBusy(true);
-    try {
-      const res =
-        loginMode === 'passcode'
-          ? await onAdminLogin({ passcode: loginPasscode })
-          : await onAdminLogin({ email: loginEmail, password: loginPassword });
-      if (!res.ok) {
-        setLoginError(
-          res.error ||
-            (lang === 'fa'
-              ? 'احراز هویت مدیر ناموفق بود.'
-              : lang === 'tr'
-              ? 'Yönetici girişi başarısız.'
-              : 'Administrator sign-in failed.')
-        );
-      } else {
-        setLoginPassword('');
-        setLoginPasscode('');
-        showToast(
-          lang === 'fa'
-            ? 'ورود مدیر تایید شد.'
-            : lang === 'tr'
-            ? 'Yönetici oturumu açıldı.'
-            : 'Administrator session active.'
-        );
-      }
-    } finally {
-      setLoginBusy(false);
-    }
+  const handleExportPartsCsv = () => {
+    const csv = buildCsvContent(
+      ['OEM Code', 'Persian Name', 'Turkish Name', 'English Name', 'Category', 'Models', 'Price (Toman)', 'Price (USD)', 'Call for Price', 'Stock'],
+      filteredCatalog.map((p) => [
+        p.oemCode,
+        p.name.fa,
+        p.name.tr,
+        p.name.en,
+        p.category,
+        p.compatibleModels.join('|'),
+        p.priceToman ?? Math.round(p.priceUsd * 65000),
+        p.priceUsd,
+        p.callForPrice ? 'YES' : 'NO',
+        p.stockCount,
+      ])
+    );
+    triggerCsvDownload(`renoarman-parts-${new Date().toISOString().slice(0, 10)}.csv`, csv);
+  };
+
+  const handleExportOrdersCsv = () => {
+    const csv = buildCsvContent(
+      ['Order #', 'Customer', 'Mobile', 'Email', 'Address', 'Status', 'Tracking Code', 'Items Count', 'Total USD', 'Created At'],
+      orders.map((o) => [
+        o.orderId,
+        o.customerName,
+        o.customerMobile,
+        o.customerEmail,
+        o.deliveryAddress,
+        o.status,
+        o.trackingCode || '',
+        o.items.reduce((s, i) => s + i.quantity, 0),
+        o.totalUsd.toFixed(2),
+        o.createdAt,
+      ])
+    );
+    triggerCsvDownload(`renoarman-orders-${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
 
   const fontModes: {
@@ -574,121 +752,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <main className="flex-1 w-full max-w-[1280px] mx-auto px-3 sm:px-6 py-6 space-y-6 min-w-0">
         {/* Live-API Admin Authorization Gate (only shown when live PHP backend requires Bearer token) */}
         {API_CONFIG.USE_LIVE_API && isAdminAuthRequired ? (
-          <section className="max-w-md mx-auto my-8 rounded-2xl bg-[#111622] border border-[#FFCC00]/40 p-6 space-y-5 shadow-2xl">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-[#FFCC00]/15 border border-[#FFCC00]/40 flex items-center justify-center shrink-0">
-                <Lock className="w-5 h-5 text-[#FFCC00]" />
-              </div>
-              <div>
-                <h2 className="text-base font-black text-white">
-                  {lang === 'fa'
-                    ? 'احراز هویت مدیر سیستم'
-                    : lang === 'tr'
-                    ? 'Yönetici Girişi'
-                    : 'Administrator Sign-In'}
-                </h2>
-                <p className="text-xs text-slate-400">
-                  {lang === 'fa'
-                    ? 'برای دسترسی به API مدیریت MySQL وارد شوید.'
-                    : lang === 'tr'
-                    ? 'MySQL yönetim API erişimi için giriş yapın.'
-                    : 'Authenticate to manage catalog, orders, and suppliers.'}
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1.5 bg-[#090C12] p-1 rounded-xl border border-slate-800 text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => setLoginMode('account')}
-                className={`py-1.5 rounded-lg cursor-pointer ${
-                  loginMode === 'account' ? 'btn-3d-amber' : 'text-slate-300'
-                }`}
-              >
-                {lang === 'fa' ? 'ایمیل و رمز عبور' : 'Email & Password'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setLoginMode('passcode')}
-                className={`py-1.5 rounded-lg cursor-pointer ${
-                  loginMode === 'passcode' ? 'btn-3d-amber' : 'text-slate-300'
-                }`}
-              >
-                {lang === 'fa' ? 'کد عبور مدیر' : 'Admin Passcode'}
-              </button>
-            </div>
-
-            {loginError && (
-              <div
-                role="alert"
-                className="rounded-xl bg-rose-950/70 border border-rose-500/60 px-3.5 py-2.5 text-xs text-rose-200 flex items-center gap-2"
-              >
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                <span>{loginError}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleAdminSignInSubmit} className="space-y-3 text-xs">
-              {loginMode === 'account' ? (
-                <>
-                  <div>
-                    <label className="block font-bold text-slate-300 mb-1">
-                      {lang === 'fa' ? 'ایمیل مدیر' : 'Admin Email'}
-                    </label>
-                    <input
-                      type="email"
-                      dir="ltr"
-                      required
-                      value={loginEmail}
-                      onChange={(e) => setLoginEmail(e.target.value)}
-                      className="w-full rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2.5 text-white focus:border-[#FFCC00] focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-300 mb-1">
-                      {lang === 'fa' ? 'رمز عبور' : 'Password'}
-                    </label>
-                    <input
-                      type="password"
-                      dir="ltr"
-                      required
-                      value={loginPassword}
-                      onChange={(e) => setLoginPassword(e.target.value)}
-                      className="w-full rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2.5 text-white focus:border-[#FFCC00] focus:outline-none"
-                    />
-                  </div>
-                </>
-              ) : (
-                <div>
-                  <label className="block font-bold text-slate-300 mb-1">
-                    {lang === 'fa' ? 'کد عبور سرور مدیریت' : 'Server Admin Passcode'}
-                  </label>
-                  <input
-                    type="password"
-                    dir="ltr"
-                    required
-                    value={loginPasscode}
-                    onChange={(e) => setLoginPasscode(e.target.value)}
-                    className="w-full rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2.5 text-white focus:border-[#FFCC00] focus:outline-none"
-                  />
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={loginBusy}
-                className="w-full py-2.5 rounded-xl btn-3d-amber font-extrabold text-xs cursor-pointer disabled:opacity-60"
-              >
-                {loginBusy
-                  ? lang === 'fa'
-                    ? 'در حال بررسی...'
-                    : 'Verifying...'
-                  : lang === 'fa'
-                  ? 'ورود به پنل مدیریت'
-                  : 'Sign In to Admin'}
-              </button>
-            </form>
-          </section>
+          <AdminAuthGate
+            lang={lang}
+            needsSetup={needsAdminSetup}
+            onAdminLogin={onAdminLogin}
+            onAdminSetup={onAdminSetup}
+            onSuccessToast={showToast}
+          />
         ) : (
           <>
             {/* Toast & Error Feedback */}
@@ -722,45 +792,75 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             )}
 
-            {/* Executive Admin KPI Row */}
-            <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 min-w-0">
+            {/* Executive Admin KPI Row: Total Users, Active Parts, Pending Orders, Verified Revenue */}
+            <section
+              data-testid="admin-kpi-row"
+              className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 min-w-0"
+            >
               <div className="rounded-2xl bg-[#111622] border border-slate-800 p-4 space-y-1 min-w-0">
                 <div className="text-[11px] font-bold text-slate-400 flex items-center gap-1.5">
-                  <Package className="w-4 h-4 text-[#FFCC00]" />
-                  <span>{lang === 'fa' ? 'تعداد قطعات کاتالوگ' : 'Catalog Parts'}</span>
+                  <Users className="w-4 h-4 text-[#F7C300]" />
+                  <span>{lang === 'fa' ? 'کاربران ثبت‌نامی' : lang === 'tr' ? 'Kayıtlı Kullanıcılar' : 'Total Users'}</span>
                 </div>
                 <div className="text-xl sm:text-2xl font-black font-mono text-white">
-                  {catalog.length}
+                  {kpis.totalUsers}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  {lang === 'fa' ? 'همگام‌سازی زنده MySQL' : 'Live synced directory'}
                 </div>
               </div>
 
               <div className="rounded-2xl bg-[#111622] border border-slate-800 p-4 space-y-1 min-w-0">
                 <div className="text-[11px] font-bold text-slate-400 flex items-center gap-1.5">
-                  <Layers className="w-4 h-4 text-amber-400" />
-                  <span>{lang === 'fa' ? 'هشدار موجودی پایین' : 'Low Stock Items'}</span>
+                  <Package className="w-4 h-4 text-[#F7C300]" />
+                  <span>{lang === 'fa' ? 'قطعات فعال کاتالوگ' : lang === 'tr' ? 'Aktif Parçalar' : 'Active Parts'}</span>
                 </div>
-                <div className="text-xl sm:text-2xl font-black font-mono text-[#FFCC00]">
-                  {lowStockCount}
+                <div className="flex items-baseline gap-2">
+                  <span className="text-xl sm:text-2xl font-black font-mono text-white">
+                    {kpis.activeParts}
+                  </span>
+                  {kpis.lowStockParts > 0 && (
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-950/80 border border-amber-500/40 text-[#F7C300]">
+                      {kpis.lowStockParts} {lang === 'fa' ? 'موجودی کم' : 'low'}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  {categories.length} {lang === 'fa' ? 'دسته‌بندی فعال' : 'categories'}
                 </div>
               </div>
 
               <div className="rounded-2xl bg-[#111622] border border-slate-800 p-4 space-y-1 min-w-0">
                 <div className="text-[11px] font-bold text-slate-400 flex items-center gap-1.5">
-                  <ShoppingBag className="w-4 h-4 text-emerald-400" />
-                  <span>{lang === 'fa' ? 'سفارش‌های ثبت‌شده' : 'Customer Orders'}</span>
+                  <ShoppingBag className="w-4 h-4 text-sky-400" />
+                  <span>{lang === 'fa' ? 'سفارش‌های در انتظار' : lang === 'tr' ? 'Bekleyen Siparişler' : 'Pending Orders'}</span>
                 </div>
-                <div className="text-xl sm:text-2xl font-black font-mono text-white">
-                  {ordersPagination.totalItems || orders.length}
+                <div className="flex items-baseline gap-2">
+                  <span className="text-xl sm:text-2xl font-black font-mono text-[#F7C300]">
+                    {kpis.pendingOrders}
+                  </span>
+                  <span className="text-xs font-mono text-slate-400">
+                    / {ordersPagination.totalItems || orders.length}
+                  </span>
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  {lang === 'fa' ? 'نیازمند بررسی و ارسال' : 'Awaiting dispatch'}
                 </div>
               </div>
 
               <div className="rounded-2xl bg-[#111622] border border-slate-800 p-4 space-y-1 min-w-0">
                 <div className="text-[11px] font-bold text-slate-400 flex items-center gap-1.5">
-                  <Building2 className="w-4 h-4 text-sky-400" />
-                  <span>{lang === 'fa' ? 'تامین‌کنندگان در انتظار' : 'Pending Suppliers'}</span>
+                  <CreditCard className="w-4 h-4 text-emerald-400" />
+                  <span>{lang === 'fa' ? 'درآمد تاییدشده' : lang === 'tr' ? 'Onaylı Gelir' : 'Verified Revenue'}</span>
                 </div>
-                <div className="text-xl sm:text-2xl font-black font-mono text-white">
-                  {pendingSuppliersCount} / {suppliersPagination.totalItems || suppliers.length}
+                <div className="text-base sm:text-xl font-black font-mono text-emerald-300 truncate">
+                  {lang === 'fa'
+                    ? `${verifiedRevenueToman.toLocaleString('fa-IR')} ت`
+                    : `$${verifiedRevenueUsd.toFixed(2)}`}
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  {pendingPaymentsCount}{' '}
+                  {lang === 'fa' ? 'پرداخت در انتظار تایید' : 'pending verification'}
                 </div>
               </div>
             </section>
@@ -802,8 +902,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </span>
                 </a>
                 <a
-                  href="/downloads/renohadaf-web-release.zip"
-                  download="renohadaf-web-release.zip"
+                  href="/downloads/renoarman-web-release.zip"
+                  download="renoarman-web-release.zip"
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-3d-dark border border-[#FFCC00]/40 text-xs font-extrabold text-[#FFCC00] whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -816,8 +916,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </span>
                 </a>
                 <a
-                  href="/downloads/renohadaf-android-v10.0.1.zip"
-                  download="renohadaf-android-v10.0.1.zip"
+                  href="/downloads/renoarman-android-v10.0.1.zip"
+                  download="renoarman-android-v10.0.1.zip"
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-3d-dark border border-[#FFCC00]/40 text-xs font-extrabold text-[#FFCC00] whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -836,7 +936,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <nav
               aria-label="Admin Sections"
               role="tablist"
-              className="flex flex-wrap gap-2 p-1.5 rounded-2xl bg-[#111622] border border-slate-800 min-w-0"
+              className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-1.5 p-1.5 rounded-2xl bg-[#111622] border border-slate-800 min-w-0"
             >
               {(
                 [
@@ -844,36 +944,72 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     id: 'catalog' as AdminTabId,
                     icon: Package,
                     label: {
-                      fa: 'کاتالوگ قطعات، قیمت و موجودی',
-                      tr: 'Parça Kataloğu & Fiyat/Stok',
-                      en: 'Catalog CRUD & Pricing',
+                      fa: `کالاها (${catalog.length})`,
+                      tr: `Parçalar (${catalog.length})`,
+                      en: `Parts (${catalog.length})`,
+                    },
+                  },
+                  {
+                    id: 'categories' as AdminTabId,
+                    icon: FolderKanban,
+                    label: {
+                      fa: `دسته‌بندی‌ها (${categories.length})`,
+                      tr: `Kategoriler (${categories.length})`,
+                      en: `Categories (${categories.length})`,
                     },
                   },
                   {
                     id: 'orders' as AdminTabId,
                     icon: ShoppingBag,
                     label: {
-                      fa: `مدیریت سفارش‌ها (${ordersPagination.totalItems || orders.length})`,
-                      tr: `Sipariş Yönetimi (${ordersPagination.totalItems || orders.length})`,
+                      fa: `سفارش‌ها (${ordersPagination.totalItems || orders.length})`,
+                      tr: `Siparişler (${ordersPagination.totalItems || orders.length})`,
                       en: `Orders (${ordersPagination.totalItems || orders.length})`,
+                    },
+                  },
+                  {
+                    id: 'payments' as AdminTabId,
+                    icon: CreditCard,
+                    label: {
+                      fa: `پرداخت‌ها (${payments.length})`,
+                      tr: `Ödemeler (${payments.length})`,
+                      en: `Payments (${payments.length})`,
+                    },
+                  },
+                  {
+                    id: 'users' as AdminTabId,
+                    icon: Users,
+                    label: {
+                      fa: `کاربران (${usersPagination.totalItems || users.length})`,
+                      tr: `Kullanıcılar (${usersPagination.totalItems || users.length})`,
+                      en: `Users (${usersPagination.totalItems || users.length})`,
                     },
                   },
                   {
                     id: 'suppliers' as AdminTabId,
                     icon: Building2,
                     label: {
-                      fa: `درخواست‌های تامین‌کننده (${suppliersPagination.totalItems || suppliers.length})`,
-                      tr: `Tedarikçi Talepleri (${suppliersPagination.totalItems || suppliers.length})`,
+                      fa: `تامین‌کنندگان (${suppliersPagination.totalItems || suppliers.length})`,
+                      tr: `Tedarikçiler (${suppliersPagination.totalItems || suppliers.length})`,
                       en: `Suppliers (${suppliersPagination.totalItems || suppliers.length})`,
+                    },
+                  },
+                  {
+                    id: 'logs' as AdminTabId,
+                    icon: Activity,
+                    label: {
+                      fa: 'گزارش فعالیت',
+                      tr: 'İşlem Günlüğü',
+                      en: 'Audit Logs',
                     },
                   },
                   {
                     id: 'settings' as AdminTabId,
                     icon: Settings,
                     label: {
-                      fa: 'تنظیمات فونت و سیستم',
-                      tr: 'Yazı Tipi & Sistem Ayarları',
-                      en: 'Fonts & Admin Settings',
+                      fa: 'رمز عبور و تنظیمات',
+                      tr: 'Şifre & Ayarlar',
+                      en: 'Security & Settings',
                     },
                   },
                 ] as const
@@ -885,13 +1021,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     key={tab.id}
                     type="button"
                     role="tab"
+                    data-testid={`admin-tab-${tab.id}`}
                     aria-selected={active}
                     onClick={() => setActiveTab(tab.id)}
-                    className={`flex-1 min-w-[140px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs font-extrabold cursor-pointer transition-all ${
+                    className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2.5 rounded-xl text-[11px] sm:text-xs font-extrabold cursor-pointer transition-all min-w-0 ${
                       active ? 'btn-3d-amber' : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
                     }`}
                   >
-                    <Icon className="w-4 h-4 shrink-0" />
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">{tab.label[lang]}</span>
                   </button>
                 );
@@ -899,34 +1036,87 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </nav>
 
             {/* ====================================================================
-                TAB 1: CATALOG CRUD & QUICK PRICING / STOCK UPDATES
+                TAB 1: CATALOG CRUD & QUICK / BULK PRICING + STOCK UPDATES
                 ==================================================================== */}
             {activeTab === 'catalog' && (
-              <section className="space-y-4 min-w-0">
+              <section data-testid="admin-catalog-tab" className="space-y-4 min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111622] border border-slate-800 rounded-2xl p-4 min-w-0">
-                  <div className="relative flex-1 min-w-[200px] max-w-md">
-                    <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
-                    <input
-                      type="search"
-                      value={adminSearch}
-                      onChange={(e) => setAdminSearch(e.target.value)}
-                      placeholder={
-                        lang === 'fa'
-                          ? 'جستجو با کد فنی OEM یا نام قطعه...'
-                          : 'Search by OEM code or part title...'
-                      }
-                      className="w-full rounded-xl bg-[#090C12] border border-slate-700 ps-9 pe-3 py-2 text-xs sm:text-sm text-white placeholder:text-slate-500 focus:border-[#FFCC00] focus:outline-none"
-                    />
+                  <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
+                    <div className="relative flex-1 min-w-[180px] max-w-sm">
+                      <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                      <input
+                        type="search"
+                        value={adminSearch}
+                        onChange={(e) => setAdminSearch(e.target.value)}
+                        placeholder={
+                          lang === 'fa'
+                            ? 'جستجو با کد فنی OEM یا نام قطعه...'
+                            : 'Search by OEM code or part title...'
+                        }
+                        className="w-full rounded-xl bg-[#090C12] border border-slate-700 ps-9 pe-3 py-2 text-xs sm:text-sm text-white placeholder:text-slate-500 focus:border-[#F7C300] focus:outline-none"
+                      />
+                    </div>
+
+                    <select
+                      aria-label="Filter parts by category"
+                      value={catalogCategoryFilter}
+                      onChange={(e) => setCatalogCategoryFilter(e.target.value)}
+                      className="rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2 text-xs font-bold text-white focus:border-[#F7C300] focus:outline-none"
+                    >
+                      <option value="all">{lang === 'fa' ? 'همه دسته‌بندی‌ها' : 'All Categories'}</option>
+                      {selectableCategories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name[lang]}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label="Filter parts by model"
+                      value={catalogModelFilter}
+                      onChange={(e) => setCatalogModelFilter(e.target.value as RenaultModelId)}
+                      className="rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2 text-xs font-bold text-white focus:border-[#F7C300] focus:outline-none"
+                    >
+                      {RENAULT_MODELS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name[lang]}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsBulkPricingOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl btn-3d-dark border border-[#F7C300]/45 text-xs font-extrabold text-[#F7C300] cursor-pointer"
+                    >
+                      <Percent className="w-3.5 h-3.5" />
+                      <span>
+                        {lang === 'fa'
+                          ? 'قیمت‌گذاری گروهی / درصدی'
+                          : lang === 'tr'
+                          ? 'Toplu Fiyatlandırma'
+                          : 'Bulk Pricing'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleExportPartsCsv}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl btn-3d-dark text-xs font-bold cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#F7C300]" />
+                      <span>CSV</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => onRefreshAdminData()}
                       disabled={isLoadingData}
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl btn-3d-dark text-xs font-bold cursor-pointer disabled:opacity-60"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 text-[#FFCC00] ${isLoadingData ? 'animate-spin' : ''}`} />
+                      <RefreshCw className={`w-3.5 h-3.5 text-[#F7C300] ${isLoadingData ? 'animate-spin' : ''}`} />
                       <span>{lang === 'fa' ? 'بروزرسانی' : 'Refresh'}</span>
                     </button>
 
@@ -943,8 +1133,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         }}
                         className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl btn-3d-dark text-xs font-bold cursor-pointer"
                       >
-                        <RotateCcw className="w-3.5 h-3.5 text-[#FFCC00]" />
-                        <span>{lang === 'fa' ? 'بازیابی پیش‌فرض' : 'Reset Catalog'}</span>
+                        <RotateCcw className="w-3.5 h-3.5 text-[#F7C300]" />
+                        <span>{lang === 'fa' ? 'بازیابی پیش‌فرض' : 'Reset'}</span>
                       </button>
                     )}
 
@@ -965,8 +1155,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       priceUsd: String(part.priceUsd),
                       priceToman: String(part.priceToman ?? Math.round(part.priceUsd * 65000)),
                       stockCount: String(part.stockCount),
+                      callForPrice: Boolean(part.callForPrice),
                     };
                     const isRowBusy = busyId === part.id;
+                    const resolvedPartImg =
+                      resolveUploadedPreviewImage(part.imageUrl) ||
+                      '/assets/renault/prod_timing_belt.webp';
 
                     return (
                       <div
@@ -976,7 +1170,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <div className="flex items-center gap-3.5 min-w-0 flex-1">
                           <div className="w-16 h-16 rounded-xl bg-white p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
                             <img
-                              src={part.imageUrl || '/assets/renault/prod_timing_belt.webp'}
+                              src={resolvedPartImg}
                               alt={part.name[lang]}
                               width={420}
                               height={420}
@@ -989,13 +1183,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <div className="flex flex-wrap items-center gap-2">
                               <span
                                 dir="ltr"
-                                className="px-2 py-0.5 rounded bg-slate-800 text-[#FFCC00] font-mono text-[11px] font-bold"
+                                className="px-2 py-0.5 rounded bg-slate-800 text-[#F7C300] font-mono text-[11px] font-bold"
                               >
                                 {part.oemCode}
                               </span>
                               <span className="text-[11px] text-slate-400">
-                                {selectableCategories.find((c) => c.id === part.category)?.name[lang]}
+                                {selectableCategories.find((c) => c.id === part.category)?.name[lang] ||
+                                  part.category}
                               </span>
+                              {part.callForPrice && (
+                                <span className="px-2 py-0.5 rounded bg-amber-950/90 border border-[#F7C300]/50 text-[#F7C300] text-[10px] font-bold">
+                                  {lang === 'fa' ? 'استعلام لحظه‌ای' : 'Call for Price'}
+                                </span>
+                              )}
                               {part.isActive === false && (
                                 <span className="px-1.5 py-0.5 rounded bg-rose-950/80 text-rose-300 text-[10px] font-bold">
                                   {lang === 'fa' ? 'غیرفعال' : 'Inactive'}
@@ -1011,7 +1211,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </div>
                         </div>
 
-                        {/* Inline Price & Stock Updater + Edit/Delete */}
+                        {/* Inline Price, Call-for-Price & Stock Updater + Edit/Delete */}
                         <div className="flex flex-wrap items-end gap-2.5 shrink-0 min-w-0">
                           <div className="w-28">
                             <label className="block text-[10px] text-slate-400 mb-1">
@@ -1028,7 +1228,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   [part.id]: { ...draft, priceToman: e.target.value },
                                 }))
                               }
-                              className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white focus:border-[#FFCC00] focus:outline-none"
+                              className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white focus:border-[#F7C300] focus:outline-none"
                             />
                           </div>
 
@@ -1048,11 +1248,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   [part.id]: { ...draft, priceUsd: e.target.value },
                                 }))
                               }
-                              className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white focus:border-[#FFCC00] focus:outline-none"
+                              className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white focus:border-[#F7C300] focus:outline-none"
                             />
                           </div>
 
-                          <div className="w-20">
+                          <div className="w-16">
                             <label className="block text-[10px] text-slate-400 mb-1">
                               {lang === 'fa' ? 'موجودی' : 'Stock'}
                             </label>
@@ -1068,9 +1268,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   [part.id]: { ...draft, stockCount: e.target.value },
                                 }))
                               }
-                              className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white focus:border-[#FFCC00] focus:outline-none"
+                              className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-2 py-1.5 text-xs font-mono text-white focus:border-[#F7C300] focus:outline-none"
                             />
                           </div>
+
+                          <label className="flex items-center gap-1.5 rounded-lg bg-[#090C12] border border-slate-700 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={draft.callForPrice}
+                              onChange={(e) =>
+                                setInlineDrafts((prev) => ({
+                                  ...prev,
+                                  [part.id]: { ...draft, callForPrice: e.target.checked },
+                                }))
+                              }
+                              className="accent-[#F7C300]"
+                            />
+                            <span className="whitespace-nowrap">
+                              {lang === 'fa' ? 'استعلام لحظه‌ای' : 'Call'}
+                            </span>
+                          </label>
 
                           <button
                             type="button"
@@ -1082,6 +1299,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   priceUsd: Number(draft.priceUsd),
                                   priceToman: Number(draft.priceToman),
                                   stockCount: Number(draft.stockCount),
+                                  callForPrice: draft.callForPrice,
                                 });
                                 if (res.ok) {
                                   showToast(
@@ -1109,7 +1327,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             aria-label={`Edit ${part.oemCode}`}
                             className="p-2 rounded-lg btn-3d-dark cursor-pointer"
                           >
-                            <Edit3 className="w-3.5 h-3.5 text-[#FFCC00]" />
+                            <Edit3 className="w-3.5 h-3.5 text-[#F7C300]" />
                           </button>
 
                           <button
@@ -1147,20 +1365,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             )}
 
             {/* ====================================================================
-                TAB 2: ORDERS MANAGEMENT (Filter + Pagination + 7-State Workflow)
+                TAB 2: DYNAMIC CATEGORIES CRUD WITH DARK-STUDIO VISUALS
+                ==================================================================== */}
+            {activeTab === 'categories' && (
+              <AdminCategoriesTab
+                lang={lang}
+                categories={categories}
+                onSaveCategory={onSaveCategory}
+                onDeleteCategory={onDeleteCategory}
+                onUploadWebp={(file) => onUploadWebp(file, 'category')}
+                onToast={showToast}
+                onError={showError}
+              />
+            )}
+
+            {/* ====================================================================
+                TAB 3: ORDERS MANAGEMENT & SHIPPING WORKFLOW (Tracking + Label Print)
                 ==================================================================== */}
             {activeTab === 'orders' && (
-              <section className="space-y-4 min-w-0">
-                <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111622] border border-slate-800 rounded-2xl p-4">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label htmlFor="admin-order-status-filter" className="text-xs font-bold text-slate-300">
-                      {lang === 'fa' ? 'فیلتر وضعیت سفارش:' : lang === 'tr' ? 'Durum Filtresi:' : 'Filter Status:'}
-                    </label>
+              <section data-testid="admin-orders-tab" className="space-y-4 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111622] border border-slate-800 rounded-2xl p-4 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
+                    <div className="relative flex-1 min-w-[180px] max-w-sm">
+                      <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+                      <input
+                        type="search"
+                        value={ordersSearch}
+                        onChange={(e) => onSearchOrders(e.target.value)}
+                        placeholder={
+                          lang === 'fa'
+                            ? 'جستجو با شماره سفارش، نام، موبایل یا کد رهگیری...'
+                            : 'Search order #, customer, mobile, or tracking code...'
+                        }
+                        className="w-full rounded-xl bg-[#090C12] border border-slate-700 ps-9 pe-3 py-1.5 text-xs sm:text-sm text-white placeholder:text-slate-500 focus:border-[#F7C300] focus:outline-none"
+                      />
+                    </div>
+
                     <select
                       id="admin-order-status-filter"
+                      aria-label="Filter orders by status"
                       value={orderStatusFilter}
                       onChange={(e) => onFilterOrders(e.target.value as OrderStatus | 'all', 1)}
-                      className="rounded-xl bg-[#090C12] border border-slate-700 px-3 py-1.5 text-xs font-bold text-white focus:border-[#FFCC00] focus:outline-none"
+                      className="rounded-xl bg-[#090C12] border border-slate-700 px-3 py-1.5 text-xs font-bold text-white focus:border-[#F7C300] focus:outline-none"
                     >
                       <option value="all">
                         {lang === 'fa' ? 'همه وضعیت‌ها' : lang === 'tr' ? 'Tümü' : 'All Statuses'}
@@ -1173,15 +1419,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </select>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onRefreshAdminData()}
-                    disabled={isLoadingData}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl btn-3d-dark text-xs font-bold cursor-pointer disabled:opacity-60"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 text-[#FFCC00] ${isLoadingData ? 'animate-spin' : ''}`} />
-                    <span>{lang === 'fa' ? 'بروزرسانی سفارش‌ها' : 'Refresh Orders'}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleExportOrdersCsv}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl btn-3d-dark text-xs font-bold cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#F7C300]" />
+                      <span>{lang === 'fa' ? 'خروجی CSV سفارش‌ها' : 'Export CSV'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onRefreshAdminData()}
+                      disabled={isLoadingData}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl btn-3d-dark text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 text-[#F7C300] ${isLoadingData ? 'animate-spin' : ''}`} />
+                      <span>{lang === 'fa' ? 'بروزرسانی' : 'Refresh'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {orders.length === 0 ? (
@@ -1190,82 +1447,150 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {orders.map((order) => (
-                      <div
-                        key={order.orderId}
-                        className="rounded-2xl bg-[#111622] border border-slate-800 p-4 sm:p-5 space-y-3 min-w-0"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
-                          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                            <span
-                              dir="ltr"
-                              className="px-2.5 py-1 rounded-lg bg-[#FFCC00] text-slate-950 font-mono text-xs font-black"
-                            >
-                              {order.orderId}
-                            </span>
-                            <span className="text-sm font-black text-white">{order.customerName}</span>
-                            <span className="text-xs font-mono text-slate-400" dir="ltr">
-                              {order.customerMobile} · {order.customerEmail}
-                            </span>
+                    {orders.map((order) => {
+                      const trackingVal = trackingDrafts[order.orderId] ?? order.trackingCode ?? '';
+                      return (
+                        <div
+                          key={order.orderId}
+                          className="rounded-2xl bg-[#111622] border border-slate-800 p-4 sm:p-5 space-y-3 min-w-0"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                              <span
+                                dir="ltr"
+                                className="px-2.5 py-1 rounded-lg bg-[#F7C300] text-[#0D0D0D] font-mono text-xs font-black"
+                              >
+                                {order.orderId}
+                              </span>
+                              <span className="text-sm font-black text-white">{order.customerName}</span>
+                              <span className="text-xs font-mono text-slate-400" dir="ltr">
+                                {order.customerMobile} · {order.customerEmail}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <select
+                                id={`order-status-${order.orderId}`}
+                                aria-label={`Status for ${order.orderId}`}
+                                disabled={busyId === order.orderId}
+                                value={order.status}
+                                onChange={async (e) => {
+                                  const nextStatus = e.target.value as OrderStatus;
+                                  setBusyId(order.orderId);
+                                  try {
+                                    const res = await onUpdateOrderStatus(order, nextStatus, trackingVal);
+                                    if (res.ok) {
+                                      showToast(
+                                        res.message ||
+                                          (lang === 'fa'
+                                            ? `وضعیت سفارش ${order.orderId} بروزرسانی شد.`
+                                            : `Order ${order.orderId} status updated.`)
+                                      );
+                                    } else {
+                                      showError(res.error || 'Failed to update order status.');
+                                    }
+                                  } finally {
+                                    setBusyId(null);
+                                  }
+                                }}
+                                className="rounded-lg bg-[#090C12] border border-slate-700 px-2.5 py-1.5 text-xs font-bold text-[#F7C300] focus:border-[#F7C300] focus:outline-none disabled:opacity-50"
+                              >
+                                {ORDER_STATUS_ALLOWLIST.map((st) => (
+                                  <option key={st} value={st}>
+                                    {ORDER_STATUS_LABELS[st][lang]}
+                                  </option>
+                                ))}
+                              </select>
+
+                              <button
+                                type="button"
+                                onClick={() => setPrintOrder(order)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg btn-3d-dark border border-[#F7C300]/40 text-xs font-extrabold text-[#F7C300] cursor-pointer"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                <span>
+                                  {lang === 'fa'
+                                    ? 'چاپ برچسب ارسال و فاکتور'
+                                    : lang === 'tr'
+                                    ? 'Kargo Etiketi Yazdır'
+                                    : 'Print Label / Invoice'}
+                                </span>
+                              </button>
+                            </div>
                           </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
-                            <label htmlFor={`order-status-${order.orderId}`} className="text-xs text-slate-400">
-                              {lang === 'fa' ? 'وضعیت:' : 'Status:'}
-                            </label>
-                            <select
-                              id={`order-status-${order.orderId}`}
+                          <p className="text-xs text-slate-300">{order.deliveryAddress}</p>
+
+                          {/* Tracking Code Attachment Row */}
+                          <div className="flex flex-wrap items-center gap-2 bg-[#090C12] border border-slate-800 rounded-xl p-2.5 text-xs">
+                            <Truck className="w-4 h-4 text-[#F7C300] shrink-0" />
+                            <input
+                              type="text"
+                              dir="ltr"
+                              value={trackingVal}
+                              onChange={(e) =>
+                                setTrackingDrafts((prev) => ({
+                                  ...prev,
+                                  [order.orderId]: e.target.value,
+                                }))
+                              }
+                              placeholder={
+                                lang === 'fa'
+                                  ? 'کد رهگیری پستی / تیپاکس (مثال: TIPAX-8849201)'
+                                  : 'Postal / Tipax Tracking Code (e.g. TIPAX-8849201)'
+                              }
+                              className="flex-1 min-w-[180px] rounded-lg bg-[#111622] border border-slate-700 px-2.5 py-1.5 font-mono text-xs text-white focus:border-[#F7C300] focus:outline-none"
+                            />
+                            <button
+                              type="button"
                               disabled={busyId === order.orderId}
-                              value={order.status}
-                              onChange={async (e) => {
-                                const nextStatus = e.target.value as OrderStatus;
+                              onClick={async () => {
                                 setBusyId(order.orderId);
                                 try {
-                                  const res = await onUpdateOrderStatus(order, nextStatus);
+                                  const nextStatus: OrderStatus =
+                                    trackingVal.trim() && order.status === 'confirmed'
+                                      ? 'shipped'
+                                      : order.status;
+                                  const res = await onUpdateOrderStatus(order, nextStatus, trackingVal);
                                   if (res.ok) {
                                     showToast(
                                       res.message ||
                                         (lang === 'fa'
-                                          ? `وضعیت سفارش ${order.orderId} بروزرسانی شد.`
-                                          : `Order ${order.orderId} status updated.`)
+                                          ? 'کد رهگیری ارسال ذخیره شد.'
+                                          : 'Shipping tracking code saved.')
                                     );
                                   } else {
-                                    showError(res.error || 'Failed to update order status.');
+                                    showError(res.error || 'Failed to save tracking code.');
                                   }
                                 } finally {
                                   setBusyId(null);
                                 }
                               }}
-                              className="rounded-lg bg-[#090C12] border border-slate-700 px-2.5 py-1.5 text-xs font-bold text-[#FFCC00] focus:border-[#FFCC00] focus:outline-none disabled:opacity-50"
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg btn-3d-amber text-xs font-extrabold cursor-pointer disabled:opacity-50"
                             >
-                              {ORDER_STATUS_ALLOWLIST.map((st) => (
-                                <option key={st} value={st}>
-                                  {ORDER_STATUS_LABELS[st][lang]}
-                                </option>
+                              <Save className="w-3.5 h-3.5" />
+                              <span>{lang === 'fa' ? 'ثبت کد رهگیری' : 'Save Tracking'}</span>
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-xs">
+                            <div className="flex flex-wrap gap-2">
+                              {order.items.map((item) => (
+                                <span
+                                  key={`${order.orderId}-${item.partId}-${item.oemCode}`}
+                                  className="px-2.5 py-1 rounded-lg bg-[#090C12] border border-slate-800 text-slate-200"
+                                >
+                                  {item.title[lang]} ({item.oemCode}) × {item.quantity}
+                                </span>
                               ))}
-                            </select>
+                            </div>
+                            <span className="font-mono font-black text-sm text-[#F7C300]">
+                              {formatPriceByLanguage(order.totalUsd, lang)}
+                            </span>
                           </div>
                         </div>
-
-                        <p className="text-xs text-slate-300">{order.deliveryAddress}</p>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-xs">
-                          <div className="flex flex-wrap gap-2">
-                            {order.items.map((item) => (
-                              <span
-                                key={`${order.orderId}-${item.partId}-${item.oemCode}`}
-                                className="px-2.5 py-1 rounded-lg bg-[#090C12] border border-slate-800 text-slate-200"
-                              >
-                                {item.title[lang]} ({item.oemCode}) × {item.quantity}
-                              </span>
-                            ))}
-                          </div>
-                          <span className="font-mono font-black text-sm text-[#FFCC00]">
-                            {formatPriceByLanguage(order.totalUsd, lang)}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -1303,6 +1628,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 )}
               </section>
+            )}
+
+            {/* ====================================================================
+                TAB 4: PAYMENTS LEDGER & ONE-CLICK ORDER FINALIZATION
+                ==================================================================== */}
+            {activeTab === 'payments' && (
+              <AdminPaymentsTab
+                lang={lang}
+                payments={payments}
+                statusFilter={paymentsStatusFilter}
+                searchQuery={paymentsSearch}
+                isLoading={isLoadingData}
+                onStatusFilterChange={onFilterPaymentsStatus}
+                onSearchChange={onSearchPayments}
+                onVerifyPayment={onVerifyPayment}
+                onToast={showToast}
+                onError={showError}
+              />
+            )}
+
+            {/* ====================================================================
+                TAB 5: REGISTERED USERS DIRECTORY & PASSWORD SYNC POLICY
+                ==================================================================== */}
+            {activeTab === 'users' && (
+              <AdminUsersTab
+                lang={lang}
+                users={users}
+                pagination={usersPagination}
+                searchQuery={usersSearch}
+                isLoading={isLoadingData}
+                onSearchChange={onSearchUsers}
+                onPageChange={onPageUsers}
+                onResetUserPassword={onResetUserPassword}
+                onToast={showToast}
+                onError={showError}
+              />
+            )}
+
+            {/* ====================================================================
+                TAB 6: ADMIN AUDIT ACTIVITY LOGS
+                ==================================================================== */}
+            {activeTab === 'logs' && (
+              <AdminLogsTab
+                lang={lang}
+                logs={logs}
+                entityFilter={logsEntityFilter}
+                isLoading={isLoadingData}
+                onEntityFilterChange={onFilterLogsEntity}
+                onRefresh={() => onRefreshAdminData()}
+              />
             )}
 
             {/* ====================================================================
@@ -1479,12 +1854,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             )}
 
             {/* ====================================================================
-                TAB 4: ADMIN FONT SWITCHER / TYPOGRAPHY & SITE SETTINGS
+                TAB 8: ADMIN PASSWORD CHANGE, FONT SWITCHER & SITE SETTINGS
                 ==================================================================== */}
             {activeTab === 'settings' && (
-              <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 min-w-0">
-                {/* Persian & Google Drive Font Switcher */}
-                <div className="lg:col-span-7 rounded-2xl bg-[#111622] border border-slate-800 p-4 sm:p-6 space-y-4 min-w-0">
+              <section data-testid="admin-settings-tab" className="space-y-5 min-w-0">
+                <AdminPasswordChangeCard
+                  lang={lang}
+                  adminEmail={adminEmail}
+                  onChangeAdminPassword={onChangeAdminPassword}
+                  onSuccessToast={showToast}
+                />
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 min-w-0">
+                  {/* Persian & Google Drive Font Switcher */}
+                  <div className="lg:col-span-7 rounded-2xl bg-[#111622] border border-slate-800 p-4 sm:p-6 space-y-4 min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
                     <div className="flex items-center gap-2 min-w-0">
                       <Type className="w-5 h-5 text-[#FFCC00] shrink-0" />
@@ -1660,6 +2043,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                     </dl>
                   </div>
+                </div>
                 </div>
               </section>
             )}
@@ -1923,25 +2307,77 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-300 mb-1">WebP Product Image</label>
-                <select
-                  dir="ltr"
-                  value={editingPart.imageUrl || PRODUCT_WEBP_ASSETS[0].url}
-                  onChange={(e) =>
-                    setEditingPart({ ...editingPart, imageUrl: e.target.value })
-                  }
-                  className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-3 py-2 text-white"
-                >
-                  {PRODUCT_WEBP_ASSETS.map((img) => (
-                    <option key={img.url} value={img.url}>
-                      {img.label}
-                    </option>
-                  ))}
-                </select>
-                {modalFieldErrors.imageUrl && (
-                  <p className="mt-1 text-[11px] text-rose-400">{modalFieldErrors.imageUrl}</p>
-                )}
+              <div className="space-y-3">
+                <label className="inline-flex items-center gap-2 rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2 text-xs font-bold text-[#F7C300] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingPart.callForPrice)}
+                    onChange={(e) =>
+                      setEditingPart({ ...editingPart, callForPrice: e.target.checked })
+                    }
+                    className="accent-[#F7C300]"
+                  />
+                  <span>
+                    {lang === 'fa'
+                      ? 'نمایش برچسب «استعلام لحظه‌ای» به‌جای قیمت ثابت'
+                      : 'Display "Call for Price" instead of fixed price'}
+                  </span>
+                </label>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="font-bold text-slate-300">WebP Product Image</label>
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer">
+                      <Upload className="w-3.5 h-3.5 text-[#F7C300]" />
+                      <span>
+                        {uploadingPartWebp
+                          ? '...'
+                          : lang === 'fa'
+                          ? 'آپلود WebP جدید'
+                          : 'Upload WebP'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/webp,.webp"
+                        onChange={handleUploadPartImage}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  <select
+                    dir="ltr"
+                    value={
+                      PRODUCT_WEBP_ASSETS.some((a) => a.url === editingPart.imageUrl)
+                        ? editingPart.imageUrl
+                        : PRODUCT_WEBP_ASSETS[0].url
+                    }
+                    onChange={(e) =>
+                      setEditingPart({ ...editingPart, imageUrl: e.target.value })
+                    }
+                    className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-3 py-2 text-white"
+                  >
+                    {PRODUCT_WEBP_ASSETS.map((img) => (
+                      <option key={img.url} value={img.url}>
+                        {img.label}
+                      </option>
+                    ))}
+                  </select>
+                  {editingPart.imageUrl && (
+                    <div className="mt-2 flex items-center gap-3 rounded-lg bg-[#090C12] border border-slate-800 p-2">
+                      <img
+                        src={resolveUploadedPreviewImage(editingPart.imageUrl) || editingPart.imageUrl}
+                        alt="Preview"
+                        className="w-12 h-12 rounded-lg bg-white object-contain p-1 shrink-0"
+                      />
+                      <span dir="ltr" className="text-[11px] font-mono text-slate-400 truncate">
+                        {editingPart.imageUrl}
+                      </span>
+                    </div>
+                  )}
+                  {modalFieldErrors.imageUrl && (
+                    <p className="mt-1 text-[11px] text-rose-400">{modalFieldErrors.imageUrl}</p>
+                  )}
+                </div>
               </div>
 
               <div>
@@ -2005,6 +2441,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </form>
         </div>
+      )}
+
+      {/* Bulk Pricing & Percentage Adjustment Modal */}
+      {isBulkPricingOpen && (
+        <AdminBulkPricingModal
+          lang={lang}
+          catalog={catalog}
+          categories={categories}
+          onClose={() => setIsBulkPricingOpen(false)}
+          onApplyBulkPricing={onBulkUpdatePricing}
+          onToast={showToast}
+          onError={showError}
+        />
+      )}
+
+      {/* Printable Customer Shipping Label & Invoice Modal */}
+      {printOrder && (
+        <AdminShippingLabelModal
+          lang={lang}
+          order={printOrder}
+          onClose={() => setPrintOrder(null)}
+        />
       )}
     </div>
   );

@@ -16,6 +16,7 @@ import {
 import { Language, RenaultModelId, SortOption, SparePart } from '../types/store';
 import { UIStrings } from '../data/translations';
 import { formatPriceByLanguage } from '../utils/storeLogic';
+import { resolveUploadedPreviewImage } from '../services/apiService';
 
 interface CatalogSectionProps {
   lang: Language;
@@ -326,7 +327,7 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                     className="cursor-pointer w-full aspect-square max-h-36 rounded-xl bg-gradient-to-b from-[#FFFFFF] to-[#EAEAEA] flex items-center justify-center p-2 overflow-hidden"
                   >
                     <img
-                      src={part.imageUrl}
+                      src={resolveUploadedPreviewImage(part.imageUrl) || part.imageUrl}
                       alt={part.name[lang]}
                       width={420}
                       height={420}
@@ -349,7 +350,13 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                     </h3>
 
                     <div className="text-xs sm:text-[13px] font-black text-[#F7C300] font-latin tabular-nums">
-                      {formatPriceByLanguage(part.priceUsd, lang, part.priceToman)}
+                      {part.callForPrice
+                        ? lang === 'fa'
+                          ? 'استعلام لحظه‌ای قیمت'
+                          : lang === 'tr'
+                          ? 'Güncel Fiyat Sorunuz'
+                          : 'Call for Price'
+                        : formatPriceByLanguage(part.priceUsd, lang, part.priceToman)}
                     </div>
                   </div>
 

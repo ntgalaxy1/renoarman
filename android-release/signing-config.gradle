@@ -1,5 +1,5 @@
 // =============================================================================
-// Renohadaf / RENOARMAN — Android Release Signing & Store Build Configuration
+// Renoarman / RENOARMAN — Android Release Signing & Store Build Configuration
 // Apply inside android/app/build.gradle (Capacitor or Bubblewrap TWA project).
 // Reads signing credentials strictly from gitignored android/keystore.properties
 // or CI environment variables — never hardcode keystore passwords in source.
@@ -17,17 +17,17 @@ def releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: keystoreProps.getPro
 def releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword")
 
 android {
-    namespace "com.renohadaf.store"
+    namespace "com.renoarman.store"
     compileSdk 35
 
     defaultConfig {
-        applicationId "com.renohadaf.store"
+        applicationId "com.renoarman.store"
         minSdk 23
         targetSdk 35
         // Increment versionCode on EVERY Cafe Bazaar & Google Play release (10.0.1 -> 100001)
         versionCode 100001
         versionName "10.0.1"
-        resValue "string", "app_name", "Renohadaf | رنو هدف"
+        resValue "string", "app_name", "Renoarman | رنوآرمان"
     }
 
     signingConfigs {

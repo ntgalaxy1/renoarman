@@ -2,22 +2,51 @@
 declare(strict_types=1);
 
 /**
- * RENOARMAN (رنوآرمان) — Admin Authentication Endpoint
- * Route: POST /api/admin/auth/login.php
- *
- * Issues an HMAC-SHA256 signed admin Bearer token via either:
- * 1) Registered MySQL `users` email + password where `role = 'admin'` or
- *    the email is listed in server-only `ADMIN_EMAILS`, OR
- * 2) Server-only `ADMIN_PASSCODE` (verified with constant-time `hash_equals`).
+ * RENOARMAN (رنوآرمان) — Admin Authentication & Setup Status Endpoint
+ * Routes:
+ *   GET  /api/admin/auth/login.php  -> returns whether first-run admin setup is required
+ *   POST /api/admin/auth/login.php  -> verifies admin credentials and issues signed Bearer token
  */
 
 require_once __DIR__ . '/../../db.php';
 
-$input = readRequestPayload();
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$input = $method === 'POST' ? readRequestPayload() : $_GET;
 $lang = getActiveLang($input);
 
-if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
-    header('Allow: POST, OPTIONS');
+if ($method === 'GET') {
+    try {
+        $pdo = getDbConnection();
+        ensureAdminSchema($pdo);
+
+        $hasPasscode = getServerEnv('ADMIN_PASSCODE', '') !== '';
+        $adminUsersCount = (int) $pdo->query('SELECT COUNT(*) FROM admin_users')->fetchColumn();
+        $roleAdminCount = (int) $pdo->query("SELECT COUNT(*) FROM users WHERE role = 'admin'")->fetchColumn();
+        $needsSetup = !$hasPasscode && $adminUsersCount === 0 && $roleAdminCount === 0;
+
+        sendJson([
+            'ok' => true,
+            'success' => true,
+            'needs_setup' => $needsSetup,
+            'passcode_enabled' => $hasPasscode,
+        ], 200);
+    } catch (Throwable $e) {
+        error_log('[RENOARMAN api/admin/auth/login.php GET] ' . $e->getMessage());
+        sendJson([
+            'ok' => false,
+            'success' => false,
+            'error' => trMsg(
+                $lang,
+                'خطا در بررسی وضعیت پنل مدیریت.',
+                'Yönetici paneli durumu kontrol edilirken hata oluştu.',
+                'Unable to check admin panel status right now.'
+            ),
+        ], 500);
+    }
+}
+
+if ($method !== 'POST') {
+    header('Allow: GET, POST, OPTIONS');
     sendJson([
         'ok' => false,
         'success' => false,
@@ -50,6 +79,14 @@ if ($passcode !== '' && $email === '') {
         ], 401);
     }
 
+    try {
+        $pdo = getDbConnection();
+        ensureAdminSchema($pdo);
+        recordAdminLog($pdo, 'admin@renoarman.com', 'admin_login', 'auth', '0', 'Admin passcode login');
+    } catch (Throwable $e) {
+        // Non-blocking audit log on passcode sign-in
+    }
+
     $token = issueAuthToken(0, 'admin@renoarman.com', 'admin');
     sendJson([
         'ok' => true,
@@ -64,7 +101,6 @@ if ($passcode !== '' && $email === '') {
     ], 200);
 }
 
-// Mode B: Database user email + password with admin role check
 if (validateEmailField($email, $lang) !== null || $password === '' || strlen($password) > 128) {
     sendJson([
         'ok' => false,
@@ -80,6 +116,57 @@ if (validateEmailField($email, $lang) !== null || $password === '' || strlen($pa
 
 try {
     $pdo = getDbConnection();
+    ensureAdminSchema($pdo);
+
+    // Mode B1: Dedicated `admin_users` table (primary admin authentication)
+    $adminStmt = $pdo->prepare(
+        'SELECT id, email, full_name, password_hash, password_updated_at, created_at
+         FROM admin_users
+         WHERE email = :email
+         LIMIT 1'
+    );
+    $adminStmt->bindValue(':email', $email, PDO::PARAM_STR);
+    $adminStmt->execute();
+    $adminUser = $adminStmt->fetch();
+
+    if ($adminUser) {
+        if (!password_verify($password, (string) $adminUser['password_hash'])) {
+            sendJson([
+                'ok' => false,
+                'success' => false,
+                'error' => trMsg(
+                    $lang,
+                    'ایمیل یا رمز عبور مدیریت صحیح نیست.',
+                    'Yönetici e-posta adresi veya şifre hatalı.',
+                    'Invalid administrator email or password.'
+                ),
+            ], 401);
+        }
+
+        if (password_needs_rehash((string) $adminUser['password_hash'], PASSWORD_DEFAULT)) {
+            $rehash = password_hash($password, PASSWORD_DEFAULT);
+            $upd = $pdo->prepare('UPDATE admin_users SET password_hash = :hash WHERE id = :id');
+            $upd->execute([':hash' => $rehash, ':id' => (int) $adminUser['id']]);
+        }
+
+        recordAdminLog($pdo, (string) $adminUser['email'], 'admin_login', 'auth', (string) $adminUser['id'], 'Admin signed in');
+        $token = issueAuthToken((int) $adminUser['id'], (string) $adminUser['email'], 'admin');
+
+        sendJson([
+            'ok' => true,
+            'success' => true,
+            'token' => $token,
+            'admin' => [
+                'id' => (int) $adminUser['id'],
+                'email' => (string) $adminUser['email'],
+                'full_name' => (string) $adminUser['full_name'],
+                'role' => 'admin',
+                'password_updated_at' => (string) ($adminUser['password_updated_at'] ?? ''),
+            ],
+        ], 200);
+    }
+
+    // Mode B2: Fallback to `users` table with role='admin' or server ADMIN_EMAILS
     $stmt = $pdo->prepare(
         'SELECT id, full_name, mobile, full_address, email, password_hash, role, created_at
          FROM users
@@ -120,12 +207,11 @@ try {
     if (password_needs_rehash((string) $user['password_hash'], PASSWORD_DEFAULT)) {
         $rehash = password_hash($password, PASSWORD_DEFAULT);
         $rehashStmt = $pdo->prepare('UPDATE users SET password_hash = :hash WHERE id = :id');
-        $rehashStmt->bindValue(':hash', $rehash, PDO::PARAM_STR);
-        $rehashStmt->bindValue(':id', (int) $user['id'], PDO::PARAM_INT);
-        $rehashStmt->execute();
+        $rehashStmt->execute([':hash' => $rehash, ':id' => (int) $user['id']]);
     }
 
     $user['role'] = 'admin';
+    recordAdminLog($pdo, (string) $user['email'], 'admin_login', 'auth', (string) $user['id'], 'Admin signed in via users table');
     $token = issueAuthToken((int) $user['id'], (string) $user['email'], 'admin');
 
     sendJson([

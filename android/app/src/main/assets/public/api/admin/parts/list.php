@@ -31,6 +31,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
 $pagination = parsePaginationParams($_GET, 25, 100);
 $includeInactive = in_array(strtolower((string) ($_GET['include_inactive'] ?? '0')), ['1', 'true', 'yes'], true);
 $q = normalizeTextInput($_GET['q'] ?? '', 120);
+$categoryFilter = normalizePartCategoryFilter(normalizeTextInput($_GET['category'] ?? '', 64));
+$modelFilter = normalizeRenaultModelFilter(normalizeTextInput($_GET['model'] ?? '', 40));
 
 try {
     $pdo = getDbConnection();
@@ -41,6 +43,16 @@ try {
 
     if (!$includeInactive) {
         $clauses[] = 'is_active = 1';
+    }
+
+    if (is_string($categoryFilter)) {
+        $clauses[] = 'category = :cat_filter';
+        $bindings[':cat_filter'] = $categoryFilter;
+    }
+
+    if (is_string($modelFilter)) {
+        $clauses[] = 'FIND_IN_SET(:model_filter, renault_model) > 0';
+        $bindings[':model_filter'] = $modelFilter;
     }
 
     if ($q !== '') {
@@ -69,7 +81,7 @@ try {
             "SELECT id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
                     name_fa, name_tr, name_en, desc_fa, desc_tr, desc_en,
                     origin_fa, origin_tr, origin_en, specs_json,
-                    price, price_toman, stock, featured_priority, image_webp,
+                    price, price_toman, is_call_for_price, stock, featured_priority, image_webp,
                     svg_diagram_type, is_active, created_at, updated_at
              FROM parts
              WHERE {$whereSql}

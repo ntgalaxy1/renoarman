@@ -12,10 +12,10 @@ def releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: keystoreProps.getPro
 def releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: keystoreProps.getProperty("keyPassword")
 
 android {
-    namespace "com.renohadaf.store"
+    namespace "com.renoarman.store"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.renohadaf.store"
+        applicationId "com.renoarman.store"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         // Increment versionCode on EVERY Google Play & Cafe Bazaar release (10.0.1 -> 100001)

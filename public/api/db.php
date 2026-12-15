@@ -17,6 +17,7 @@ declare(strict_types=1);
 
 const RENOARMAN_ORDER_STATUSES = [
     'pending',
+    'paid',
     'confirmed',
     'preparing',
     'processing',
@@ -28,6 +29,12 @@ const RENOARMAN_ORDER_STATUSES = [
 const RENOARMAN_SUPPLIER_STATUSES = [
     'pending',
     'reviewed',
+    'approved',
+    'rejected',
+];
+
+const RENOARMAN_PAYMENT_STATUSES = [
+    'pending',
     'approved',
     'rejected',
 ];
@@ -144,6 +151,173 @@ function getDbConnection(): PDO
     ]);
 
     return $pdo;
+}
+
+/**
+ * Idempotently ensures all Admin Panel MySQL tables & columns exist (utf8mb4).
+ * Safe to call at the start of any /api/admin/* or /api/categories/* request.
+ */
+function ensureAdminSchema(PDO $pdo): void
+{
+    static $migrated = false;
+    if ($migrated) {
+        return;
+    }
+    $migrated = true;
+
+    $ddl = [
+        "CREATE TABLE IF NOT EXISTS admin_users (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            email VARCHAR(191) NOT NULL,
+            full_name VARCHAR(120) NOT NULL DEFAULT 'RENOARMAN Admin',
+            password_hash VARCHAR(255) NOT NULL,
+            password_updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uniq_admin_users_email (email)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        "CREATE TABLE IF NOT EXISTS categories (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            slug VARCHAR(64) NOT NULL,
+            name_fa VARCHAR(160) NOT NULL,
+            name_tr VARCHAR(160) NOT NULL,
+            name_en VARCHAR(160) NOT NULL,
+            image_webp VARCHAR(255) DEFAULT NULL,
+            accent_icon VARCHAR(40) NOT NULL DEFAULT 'engine',
+            sort_order INT UNSIGNED NOT NULL DEFAULT 10,
+            is_active TINYINT(1) NOT NULL DEFAULT 1,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uniq_categories_slug (slug),
+            KEY idx_categories_sort (is_active, sort_order, id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        "CREATE TABLE IF NOT EXISTS payments (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            order_id BIGINT UNSIGNED NOT NULL,
+            user_id BIGINT UNSIGNED DEFAULT NULL,
+            reference_code VARCHAR(64) NOT NULL,
+            tracking_code VARCHAR(80) NOT NULL DEFAULT '',
+            amount_toman BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            amount_usd DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            payment_method ENUM('online_gateway','card_to_card','cod') NOT NULL DEFAULT 'online_gateway',
+            receipt_url VARCHAR(255) DEFAULT NULL,
+            payer_name VARCHAR(120) NOT NULL DEFAULT '',
+            payer_mobile VARCHAR(32) NOT NULL DEFAULT '',
+            payer_email VARCHAR(191) NOT NULL DEFAULT '',
+            status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+            verified_by VARCHAR(191) DEFAULT NULL,
+            verified_at DATETIME DEFAULT NULL,
+            notes VARCHAR(500) NOT NULL DEFAULT '',
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uniq_payments_reference (reference_code),
+            KEY idx_payments_order (order_id),
+            KEY idx_payments_status_created (status, created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+        "CREATE TABLE IF NOT EXISTS admin_logs (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            admin_email VARCHAR(191) NOT NULL,
+            action VARCHAR(64) NOT NULL,
+            entity_type VARCHAR(48) NOT NULL,
+            entity_id VARCHAR(64) NOT NULL DEFAULT '',
+            summary VARCHAR(500) NOT NULL,
+            ip_address VARCHAR(64) NOT NULL DEFAULT '',
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY idx_admin_logs_created (created_at, id),
+            KEY idx_admin_logs_entity (entity_type, entity_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+    ];
+
+    foreach ($ddl as $sql) {
+        try {
+            $pdo->exec($sql);
+        } catch (Throwable $e) {
+            error_log('[RENOARMAN ensureAdminSchema] ' . $e->getMessage());
+        }
+    }
+
+    // Best-effort non-destructive column upgrades for pre-existing tables
+    $alterStatements = [
+        "ALTER TABLE users ADD COLUMN password_updated_at TIMESTAMP NULL DEFAULT NULL AFTER password_hash",
+        "ALTER TABLE parts MODIFY COLUMN category VARCHAR(64) NOT NULL",
+        "ALTER TABLE parts ADD COLUMN is_call_for_price TINYINT(1) NOT NULL DEFAULT 0 AFTER price_toman",
+        "ALTER TABLE orders ADD COLUMN tracking_code VARCHAR(80) DEFAULT NULL AFTER payment_method",
+        "ALTER TABLE orders MODIFY COLUMN status ENUM('pending','paid','confirmed','preparing','processing','shipped','delivered','cancelled') NOT NULL DEFAULT 'pending'",
+    ];
+    foreach ($alterStatements as $alterSql) {
+        try {
+            $pdo->exec($alterSql);
+        } catch (Throwable $e) {
+            // Ignore duplicate column / already-migrated notices
+        }
+    }
+
+    // Seed default 7 categories only when categories table is empty
+    try {
+        $catCount = (int) $pdo->query('SELECT COUNT(*) FROM categories')->fetchColumn();
+        if ($catCount === 0) {
+            $seedStmt = $pdo->prepare(
+                'INSERT IGNORE INTO categories (slug, name_fa, name_tr, name_en, image_webp, accent_icon, sort_order, is_active)
+                 VALUES (:slug, :fa, :tr, :en, :img, :icon, :sort, 1)'
+            );
+            $defaults = [
+                ['filters', 'سیستم تهویه', 'Klima ve Filtreler', 'HVAC & Filters', '/assets/renault/cat_cooling.webp', 'filters', 1],
+                ['transmission', 'گیربکس', 'Şanzıman', 'Gearbox', '/assets/renault/cat_gearbox.webp', 'clutch', 2],
+                ['body', 'بدنه و کابین', 'Kaporta ve Kabin', 'Body & Cabin', '/assets/renault/cat_body.webp', 'radiator', 3],
+                ['engine', 'موتوری', 'Motor Parçaları', 'Engine Parts', '/assets/renault/cat_engine.webp', 'timing', 4],
+                ['ignition', 'برقی', 'Elektrik ve Ateşleme', 'Electrical', '/assets/renault/cat_electrical.webp', 'ignition', 5],
+                ['suspension', 'جلوبندی', 'Ön Takım', 'Suspension', '/assets/renault/cat_suspension.webp', 'suspension', 6],
+                ['brakes', 'سیستم ترمز', 'Fren Sistemi', 'Brake System', '/assets/renault/cat_brakes.webp', 'brakes', 7],
+            ];
+            foreach ($defaults as $row) {
+                $seedStmt->execute([
+                    ':slug' => $row[0],
+                    ':fa' => $row[1],
+                    ':tr' => $row[2],
+                    ':en' => $row[3],
+                    ':img' => $row[4],
+                    ':icon' => $row[5],
+                    ':sort' => $row[6],
+                ]);
+            }
+        }
+    } catch (Throwable $e) {
+        error_log('[RENOARMAN seedCategories] ' . $e->getMessage());
+    }
+}
+
+function recordAdminLog(
+    PDO $pdo,
+    string $adminEmail,
+    string $action,
+    string $entityType,
+    string $entityId,
+    string $summary
+): void {
+    try {
+        $ip = normalizeTextInput($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ($_SERVER['REMOTE_ADDR'] ?? ''), 64);
+        if (str_contains($ip, ',')) {
+            $ip = trim(explode(',', $ip)[0]);
+        }
+        $stmt = $pdo->prepare(
+            'INSERT INTO admin_logs (admin_email, action, entity_type, entity_id, summary, ip_address)
+             VALUES (:email, :action, :entity_type, :entity_id, :summary, :ip)'
+        );
+        $stmt->execute([
+            ':email' => normalizeEmailInput($adminEmail) ?: 'admin@renoarman.com',
+            ':action' => normalizeTextInput($action, 64),
+            ':entity_type' => normalizeTextInput($entityType, 48),
+            ':entity_id' => normalizeTextInput($entityId, 64),
+            ':summary' => normalizeTextInput($summary, 500),
+            ':ip' => $ip,
+        ]);
+    } catch (Throwable $e) {
+        error_log('[RENOARMAN recordAdminLog] ' . $e->getMessage());
+    }
 }
 
 function readJsonInput(): array
@@ -568,6 +742,8 @@ function requireAdminUser(PDO $pdo, string $lang): array
     $claimRole = (string) ($claims['role'] ?? 'customer');
     $claimEmail = strtolower((string) ($claims['email'] ?? ''));
 
+    ensureAdminSchema($pdo);
+
     // Passcode-authenticated server admin session (only valid if ADMIN_PASSCODE is active on server)
     if ($sub === 0 && $claimRole === 'admin') {
         if (getServerEnv('ADMIN_PASSCODE', '') === '') {
@@ -587,7 +763,35 @@ function requireAdminUser(PDO $pdo, string $lang): array
             'email' => $claimEmail !== '' ? $claimEmail : 'admin@renoarman.com',
             'full_name' => 'RENOARMAN Admin',
             'role' => 'admin',
+            'source' => 'passcode',
         ];
+    }
+
+    // Check dedicated `admin_users` table first when claimRole === 'admin'
+    if ($claimRole === 'admin' && $claimEmail !== '') {
+        try {
+            $adminStmt = $pdo->prepare(
+                'SELECT id, email, full_name, password_updated_at, created_at
+                 FROM admin_users
+                 WHERE email = :email
+                 LIMIT 1'
+            );
+            $adminStmt->bindValue(':email', $claimEmail, PDO::PARAM_STR);
+            $adminStmt->execute();
+            $adminRow = $adminStmt->fetch();
+            if ($adminRow) {
+                return [
+                    'id' => (int) $adminRow['id'],
+                    'email' => (string) $adminRow['email'],
+                    'full_name' => (string) $adminRow['full_name'],
+                    'role' => 'admin',
+                    'source' => 'admin_users',
+                    'password_updated_at' => (string) ($adminRow['password_updated_at'] ?? ''),
+                ];
+            }
+        } catch (Throwable $e) {
+            error_log('[RENOARMAN requireAdminUser admin_users] ' . $e->getMessage());
+        }
     }
 
     $stmt = $pdo->prepare(
@@ -627,6 +831,7 @@ function requireAdminUser(PDO $pdo, string $lang): array
         ], 403);
     }
 
+    $user['source'] = 'users';
     return $user;
 }
 

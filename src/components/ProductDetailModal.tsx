@@ -1,13 +1,15 @@
 import React, { useState } from 'react';
 import { Check, Minus, Plus, ShoppingBag, X } from 'lucide-react';
-import { Language, SparePart } from '../types/store';
+import { CategoryRecord, Language, SparePart } from '../types/store';
 import { UIStrings } from '../data/translations';
 import { RENAULT_MODELS, PART_CATEGORIES } from '../data/renaultParts';
 import { formatPriceByLanguage } from '../utils/storeLogic';
+import { resolveUploadedPreviewImage } from '../services/apiService';
 import { PartMediaBox } from './PartTechnicalIllustration';
 
 interface ProductDetailModalProps {
   part: SparePart | null;
+  categories?: CategoryRecord[];
   lang: Language;
   t: UIStrings;
   onClose: () => void;
@@ -16,6 +18,7 @@ interface ProductDetailModalProps {
 
 export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   part,
+  categories,
   lang,
   t,
   onClose,
@@ -26,7 +29,9 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
   if (!part) return null;
 
-  const categoryObj = PART_CATEGORIES.find((c) => c.id === part.category);
+  const dynamicCategory = categories?.find((c) => c.slug === part.category);
+  const fallbackCategory = PART_CATEGORIES.find((c) => c.id === part.category);
+  const categoryLabel = dynamicCategory?.name[lang] || fallbackCategory?.name[lang] || part.category;
   const modelNames = part.compatibleModels
     .map((mId) => RENAULT_MODELS.find((m) => m.id === mId)?.name[lang] || mId)
     .join(' · ');
@@ -57,7 +62,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             <span>{t.oemLabel}:</span>
             <span className="text-[#FFCC00] font-semibold">{part.oemCode}</span>
             <span aria-hidden="true">·</span>
-            <span>{categoryObj?.name[lang]}</span>
+            <span>{categoryLabel}</span>
           </div>
           <button
             type="button"
@@ -74,7 +79,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
           {/* Left: Product Image / Technical Diagram */}
           <div className="lg:col-span-6 bg-[#14181F] flex flex-col justify-between min-w-0">
             <PartMediaBox
-              imageUrl={part.imageUrl}
+              imageUrl={resolveUploadedPreviewImage(part.imageUrl) || part.imageUrl}
               svgType={part.svgDiagramType}
               oemCode={part.oemCode}
               title={part.name[lang]}
@@ -114,7 +119,13 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               </h2>
 
               <div className="mt-2.5 text-lg sm:text-xl font-bold font-mono tabular-nums text-slate-900">
-                {formatPriceByLanguage(part.priceUsd, lang, part.priceToman)}
+                {part.callForPrice
+                  ? lang === 'fa'
+                    ? 'استعلام لحظه‌ای قیمت (تماس با ۰۲۱۳۳۹۵۸۴۰۶)'
+                    : lang === 'tr'
+                    ? 'Güncel Fiyat Sorunuz (02133958406)'
+                    : 'Call for Price (+98 21 3395 8406)'
+                  : formatPriceByLanguage(part.priceUsd, lang, part.priceToman)}
               </div>
 
               <p className="mt-2.5 text-xs sm:text-sm text-slate-600 leading-relaxed">

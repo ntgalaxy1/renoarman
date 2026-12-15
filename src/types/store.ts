@@ -15,7 +15,7 @@ export type RenaultModelId =
   | 'scala'
   | 'captur';
 
-export type PartCategoryId =
+export type CanonicalPartCategoryId =
   | 'all'
   | 'filters'
   | 'transmission'
@@ -24,6 +24,8 @@ export type PartCategoryId =
   | 'ignition'
   | 'suspension'
   | 'brakes';
+
+export type PartCategoryId = CanonicalPartCategoryId | (string & {});
 
 export interface LocalizedText {
   fa: string;
@@ -42,12 +44,25 @@ export type SvgDiagramType =
   | 'radiator'
   | 'alternator';
 
+export interface CategoryRecord {
+  id: number;
+  slug: string;
+  name: LocalizedText;
+  imageWebp?: string | null;
+  accentIcon: SvgDiagramType;
+  sortOrder: number;
+  isActive: boolean;
+  partsCount?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface SparePart {
   dbId?: number;
   id: string;
   oemCode: string;
   crossRefCodes: string[];
-  category: Exclude<PartCategoryId, 'all'>;
+  category: string;
   compatibleModels: Exclude<RenaultModelId, 'all'>[];
   engineCodes: string[];
   name: LocalizedText;
@@ -58,6 +73,7 @@ export interface SparePart {
   }[];
   priceUsd: number;
   priceToman?: number;
+  callForPrice?: boolean;
   stockCount: number;
   origin: LocalizedText;
   imageUrl?: string;
@@ -74,6 +90,21 @@ export interface CustomerAccount {
   role?: 'customer' | 'admin';
   password?: string;
   createdAt: string;
+}
+
+export interface AdminUserDirectoryRecord {
+  id: number;
+  fullName: string;
+  mobile: string;
+  fullAddress: string;
+  email: string;
+  role: 'customer' | 'admin';
+  ordersCount: number;
+  totalSpentUsd: number;
+  passwordStatus: 'hashed_active';
+  passwordUpdatedAt: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface CartItem {
@@ -96,12 +127,61 @@ export type PaymentMethod = 'online' | 'cod' | 'bank_transfer';
 
 export type OrderStatus =
   | 'pending'
+  | 'paid'
   | 'confirmed'
   | 'preparing'
   | 'processing'
   | 'shipped'
   | 'delivered'
   | 'cancelled';
+
+export type PaymentVerificationStatus = 'pending' | 'approved' | 'rejected';
+export type PaymentLedgerMethod = 'online_gateway' | 'card_to_card' | 'cod';
+
+export interface PaymentRecord {
+  id: number;
+  orderId: number;
+  orderNumber: string;
+  orderStatus: OrderStatus;
+  userId?: number | null;
+  referenceCode: string;
+  trackingCode: string;
+  amountToman: number;
+  amountUsd: number;
+  paymentMethod: PaymentLedgerMethod;
+  receiptUrl?: string | null;
+  payerName: string;
+  payerMobile: string;
+  payerEmail: string;
+  status: PaymentVerificationStatus;
+  verifiedBy?: string | null;
+  verifiedAt?: string | null;
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface AdminLogRecord {
+  id: number;
+  adminEmail: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  summary: string;
+  ipAddress?: string;
+  createdAt: string;
+}
+
+export type BulkPricingAdjustmentType = 'percent' | 'fixed_usd' | 'fixed_toman' | 'call_for_price';
+
+export interface BulkPricingRule {
+  category: string; // 'all' or category slug
+  model: RenaultModelId;
+  adjustmentType: BulkPricingAdjustmentType;
+  value: number;
+  callForPrice?: boolean;
+  tomanRate?: number;
+}
 
 export type SupplierStatus = 'pending' | 'reviewed' | 'approved' | 'rejected';
 
@@ -121,6 +201,7 @@ export interface CustomerOrder {
   deliveryAddress: string;
   deliveryMethod?: DeliveryMethod;
   paymentMethod?: PaymentMethod;
+  trackingCode?: string;
   items: OrderLineItem[];
   subtotalUsd: number;
   shippingUsd: number;
@@ -227,6 +308,7 @@ export interface AdminPartValidationInput {
   compatibleModels: string[];
   priceUsd: number;
   priceToman?: number;
+  callForPrice?: boolean;
   stockCount: number;
   imageUrl?: string;
 }

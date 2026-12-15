@@ -1,18 +1,100 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import {execFile} from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import {fileURLToPath} from 'url';
+import {promisify} from 'util';
 import {defineConfig, type Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+const execFileAsync = promisify(execFile);
+const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Dev-only safety plugin that prevents stale browser service workers or cached
+ * dev HTML from invoking `@vite-plugin-pwa/pwa-entry-point-loaded` (which calls
+ * `import.meta.hot.send()` and crashes when `DISABLE_HMR=true`).
+ */
+function devPwaCleanupPlugin(): Plugin {
+  const noopModule = 'export default function registerDevSW() {}\n';
+  const cleanupSw = [
+    "self.addEventListener('install', () => { self.skipWaiting(); });",
+    "self.addEventListener('activate', (event) => {",
+    '  event.waitUntil((async () => {',
+    '    const keys = await caches.keys();',
+    '    await Promise.all(keys.map((key) => caches.delete(key)));',
+    '    await self.registration.unregister();',
+    '  })());',
+    '});',
+  ].join('\n');
+
+  return {
+    name: 'dev-pwa-cleanup',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const pathname = (req.url || '').split('?')[0];
+        if (pathname === '/@vite-plugin-pwa/pwa-entry-point-loaded') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(noopModule);
+          return;
+        }
+        if (pathname === '/dev-sw.js' || pathname === '/sw.js') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(cleanupSw);
+          return;
+        }
+        next();
+      });
+    },
+  };
+}
+
 /**
  * Dev-only middleware serving generated release ZIP packages from /release/
- * at /downloads/<filename>.zip so the admin can download web & Android release
- * archives directly from the AI Studio preview without bundling them into dist/.
+ * at /downloads/<filename>.zip so the admin can download web, GitHub & Android
+ * release archives directly from the AI Studio preview without bundling them
+ * into dist/. Automatically rebuilds the requested archive on demand if the
+ * ephemeral /release/ directory was cleared after a container restart.
  */
 function serveReleaseDownloadsPlugin(): Plugin {
-  const releaseDir = path.resolve(__dirname, 'release');
-  const safeZipPattern = /^\/downloads\/((?:renohadaf|renoarman)-[a-zA-Z0-9._-]+\.zip)$/;
+  const rootDir = ROOT_DIR;
+  const releaseDir = path.resolve(rootDir, 'release');
+  const safeZipPattern = /^\/downloads\/(renoarman-[a-zA-Z0-9._-]+\.zip)$/;
+  const inFlightBuilds = new Map<string, Promise<void>>();
+
+  async function ensureReleaseArchive(fileName: string, filePath: string): Promise<void> {
+    if (fs.existsSync(filePath)) return;
+
+    let buildPromise = inFlightBuilds.get(fileName);
+    if (!buildPromise) {
+      buildPromise = (async () => {
+        if (fileName === 'renoarman-github.zip') {
+          await execFileAsync(process.execPath, [path.join(rootDir, 'scripts/package-github-repo.mjs')], {
+            cwd: rootDir,
+          });
+        } else if (fileName === 'renoarman-web-release.zip') {
+          await execFileAsync(process.execPath, [path.join(rootDir, 'scripts/package-web-release.mjs')], {
+            cwd: rootDir,
+          });
+        } else if (/^renoarman-android-v[0-9.]+\.zip$/.test(fileName)) {
+          await execFileAsync(process.execPath, [path.join(rootDir, 'scripts/package-android-release.mjs')], {
+            cwd: rootDir,
+          });
+        }
+      })().finally(() => {
+        inFlightBuilds.delete(fileName);
+      });
+      inFlightBuilds.set(fileName, buildPromise);
+    }
+
+    await buildPromise;
+  }
 
   return {
     name: 'serve-release-downloads',
@@ -24,34 +106,57 @@ function serveReleaseDownloadsPlugin(): Plugin {
 
         const fileName = match[1];
         const filePath = path.join(releaseDir, fileName);
-        if (!filePath.startsWith(releaseDir + path.sep) || !fs.existsSync(filePath)) {
-          res.statusCode = 404;
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.end(JSON.stringify({ error: 'Release archive not found. Run npm run release:all first.' }));
+        if (!filePath.startsWith(releaseDir + path.sep)) {
+          res.statusCode = 400;
+          res.end('Invalid filename');
           return;
         }
 
-        const stat = fs.statSync(filePath);
-        res.statusCode = 200;
-        res.setHeader('Content-Type', 'application/zip');
-        res.setHeader('Content-Length', String(stat.size));
-        res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
-        res.setHeader('Cache-Control', 'no-store');
-        fs.createReadStream(filePath).pipe(res);
+        ensureReleaseArchive(fileName, filePath)
+          .then(() => {
+            if (!fs.existsSync(filePath)) {
+              res.statusCode = 404;
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.end(
+                JSON.stringify({
+                  error: 'Release archive could not be generated.',
+                }),
+              );
+              return;
+            }
+            const stat = fs.statSync(filePath);
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/zip');
+            res.setHeader('Content-Length', String(stat.size));
+            res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+            res.setHeader('Cache-Control', 'no-store');
+            fs.createReadStream(filePath).pipe(res);
+          })
+          .catch((err: unknown) => {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.end(
+              JSON.stringify({
+                error: err instanceof Error ? err.message : 'Failed to build release archive.',
+              }),
+            );
+          });
       });
     },
   };
 }
 
-export default defineConfig(() => {
+export default defineConfig(({command}) => {
   return {
     // Strictly restrict browser-exposed environment variables to VITE_* only
     envPrefix: 'VITE_',
     plugins: [
+      devPwaCleanupPlugin(),
       serveReleaseDownloadsPlugin(),
       react(),
       tailwindcss(),
       VitePWA({
+        disable: command === 'serve',
         registerType: 'autoUpdate',
         injectRegister: false,
         includeAssets: [
@@ -97,19 +202,35 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
-          // Precache only the tiny core shell so first-time mobile visitors never
-          // waste data downloading lazy admin/Firebase chunks or unseen images.
-          globPatterns: ['**/*.{css,html,ico,svg}'],
+          navigateFallback: null,
+          // Never precache index.html so newly uploaded cPanel releases always load fresh HTML immediately
+          globPatterns: [],
           runtimeCaching: [
             {
-              // Hashed JS bundles are immutable; cache on first use for 0-byte repeat visits
+              // Always fetch fresh HTML from the server first; fall back to cache only when offline
+              urlPattern: ({request}) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'renoarman-pages-v2',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              // Hashed JS/CSS bundles are immutable; cache on first use for 0-byte repeat visits
               urlPattern: ({sameOrigin, url}) =>
-                sameOrigin && /^\/assets\/.*\.js$/i.test(url.pathname),
+                sameOrigin && /^\/assets\/.*\.(js|css)$/i.test(url.pathname),
               handler: 'CacheFirst',
               options: {
-                cacheName: 'renoarman-js-chunks-v1',
+                cacheName: 'renoarman-assets-v2',
                 expiration: {
-                  maxEntries: 60,
+                  maxEntries: 80,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
@@ -118,15 +239,15 @@ export default defineConfig(() => {
               },
             },
             {
-              // Cache viewed WebP/PNG/SVG assets locally for 30 days
+              // Revalidate WebP/PNG/SVG assets in the background so updated images appear promptly
               urlPattern: ({sameOrigin, url}) =>
                 sameOrigin && /^\/assets\/.*\.(webp|png|svg)$/i.test(url.pathname),
-              handler: 'CacheFirst',
+              handler: 'StaleWhileRevalidate',
               options: {
-                cacheName: 'renoarman-media-cache-v1',
+                cacheName: 'renoarman-media-v2',
                 expiration: {
                   maxEntries: 80,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
@@ -210,7 +331,7 @@ export default defineConfig(() => {
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': ROOT_DIR,
       },
     },
     server: {

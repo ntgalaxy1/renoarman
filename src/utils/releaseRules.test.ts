@@ -10,7 +10,7 @@ import {
 } from './releaseRules';
 
 test('isExcludedFromWebRelease strips dev clutter, secrets, and unreferenced raw JPGs', () => {
-  const referenced = new Set(['assets/aistudio/hero_renohadaf.webp']);
+  const referenced = new Set(['assets/aistudio/hero_renoarman.webp']);
 
   assert.equal(isExcludedFromWebRelease('node_modules/react/index.js', referenced), true);
   assert.equal(isExcludedFromWebRelease('.git/config', referenced), true);
@@ -31,24 +31,24 @@ test('isExcludedFromWebRelease strips dev clutter, secrets, and unreferenced raw
   assert.equal(isExcludedFromWebRelease('api/parts/list.php', referenced), false);
   assert.equal(isExcludedFromWebRelease('database/schema.sql', referenced), false);
   assert.equal(isExcludedFromWebRelease('database/cpanel.env.example', referenced), false);
-  assert.equal(isExcludedFromWebRelease('assets/aistudio/hero_renohadaf.webp', referenced), false);
+  assert.equal(isExcludedFromWebRelease('assets/aistudio/hero_renoarman.webp', referenced), false);
 });
 
 test('extractReferencedAssetPaths and findMissingReferencedAssets detect broken asset links', () => {
   const sample = `
-    <link rel="preload" href="/assets/aistudio/hero_renohadaf.webp" />
+    <link rel="preload" href="/assets/aistudio/hero_renoarman.webp" />
     const img = '/assets/renault/car_renault_l90.webp';
     const missing = '/assets/renault/missing_part.webp';
   `;
   const extracted = extractReferencedAssetPaths(sample);
   assert.deepEqual(extracted, [
-    'assets/aistudio/hero_renohadaf.webp',
+    'assets/aistudio/hero_renoarman.webp',
     'assets/renault/car_renault_l90.webp',
     'assets/renault/missing_part.webp',
   ]);
 
   const staged = new Set([
-    'assets/aistudio/hero_renohadaf.webp',
+    'assets/aistudio/hero_renoarman.webp',
     'assets/renault/car_renault_l90.webp',
   ]);
   assert.deepEqual(findMissingReferencedAssets(extracted, staged), [
@@ -74,28 +74,28 @@ test('auditStagedReleasePaths flags leaked secrets and passes clean release tree
 
 test('validateAndroidReleaseConsistency verifies matching package ID, versions, and store flavors', () => {
   const valid = validateAndroidReleaseConsistency({
-    capacitorAppId: 'com.renohadaf.store',
-    gradleApplicationId: 'com.renohadaf.store',
-    gradleVersionCode: 2,
-    gradleVersionName: '1.1.0',
-    twaPackageId: 'com.renohadaf.store',
-    twaVersionCode: 2,
-    twaVersionName: '1.1.0',
-    assetLinksPackageName: 'com.renohadaf.store',
+    capacitorAppId: 'com.renoarman.store',
+    gradleApplicationId: 'com.renoarman.store',
+    gradleVersionCode: 100001,
+    gradleVersionName: '10.0.1',
+    twaPackageId: 'com.renoarman.store',
+    twaVersionCode: 100001,
+    twaVersionName: '10.0.1',
+    assetLinksPackageName: 'com.renoarman.store',
     hasGooglePlayFlavor: true,
     hasCafeBazaarFlavor: true,
   });
   assert.deepEqual(valid, []);
 
   const mismatched = validateAndroidReleaseConsistency({
-    capacitorAppId: 'com.renohadaf.store',
+    capacitorAppId: 'com.renoarman.store',
     gradleApplicationId: 'com.other.app',
-    gradleVersionCode: 3,
-    gradleVersionName: '1.2.0',
-    twaPackageId: 'com.renohadaf.store',
-    twaVersionCode: 2,
-    twaVersionName: '1.1.0',
-    assetLinksPackageName: 'com.renohadaf.store',
+    gradleVersionCode: 100002,
+    gradleVersionName: '10.0.2',
+    twaPackageId: 'com.renoarman.store',
+    twaVersionCode: 100001,
+    twaVersionName: '10.0.1',
+    assetLinksPackageName: 'com.renoarman.store',
     hasGooglePlayFlavor: true,
     hasCafeBazaarFlavor: false,
   });

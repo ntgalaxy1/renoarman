@@ -341,3 +341,37 @@ canvas {
            max(0.75rem, env(safe-area-inset-bottom))
            max(0.75rem, env(safe-area-inset-left));
 }
+
+/* Clean Print Isolation for Admin Shipping Label & Customer Invoice */
+@media print {
+  html,
+  body,
+  #root {
+    background: #FFFFFF !important;
+    color: #0D0D0D !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  .print-shipping-sheet,
+  .print-shipping-sheet * {
+    visibility: visible !important;
+  }
+
+  .print-shipping-sheet {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    border: 1px solid #0D0D0D !important;
+    box-shadow: none !important;
+    background: #FFFFFF !important;
+  }
+}
+

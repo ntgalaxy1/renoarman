@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS users (
   full_address TEXT NOT NULL,
   email VARCHAR(191) NOT NULL,
   password_hash VARCHAR(255) NOT NULL,
+  password_updated_at TIMESTAMP NULL DEFAULT NULL,
   role ENUM('customer','admin') NOT NULL DEFAULT 'customer',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -31,6 +32,58 @@ CREATE TABLE IF NOT EXISTS users (
   KEY idx_users_mobile (mobile),
   KEY idx_users_role (role)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 1b. Dedicated Admin Accounts Table (renoarman.ir/admin)
+--     Passwords stored strictly via password_hash(..., PASSWORD_DEFAULT).
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS admin_users (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  email VARCHAR(191) NOT NULL,
+  full_name VARCHAR(120) NOT NULL DEFAULT 'RENOARMAN Admin',
+  password_hash VARCHAR(255) NOT NULL,
+  password_updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uniq_admin_users_email (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 1c. Dynamic Spare-Part Categories Table (Live Storefront + Admin CRUD)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS categories (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  slug VARCHAR(64) NOT NULL,
+  name_fa VARCHAR(160) NOT NULL,
+  name_tr VARCHAR(160) NOT NULL,
+  name_en VARCHAR(160) NOT NULL,
+  image_webp VARCHAR(255) DEFAULT NULL,
+  accent_icon VARCHAR(40) NOT NULL DEFAULT 'engine',
+  sort_order INT UNSIGNED NOT NULL DEFAULT 10,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uniq_categories_slug (slug),
+  KEY idx_categories_sort (is_active, sort_order, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO categories (slug, name_fa, name_tr, name_en, image_webp, accent_icon, sort_order, is_active) VALUES
+('filters', 'سیستم تهویه', 'Klima ve Filtreler', 'HVAC & Filters', '/assets/renault/cat_cooling.webp', 'filters', 1, 1),
+('transmission', 'گیربکس', 'Şanzıman', 'Gearbox', '/assets/renault/cat_gearbox.webp', 'clutch', 2, 1),
+('body', 'بدنه و کابین', 'Kaporta ve Kabin', 'Body & Cabin', '/assets/renault/cat_body.webp', 'radiator', 3, 1),
+('engine', 'موتوری', 'Motor Parçaları', 'Engine Parts', '/assets/renault/cat_engine.webp', 'timing', 4, 1),
+('ignition', 'برقی', 'Elektrik ve Ateşleme', 'Electrical', '/assets/renault/cat_electrical.webp', 'ignition', 5, 1),
+('suspension', 'جلوبندی', 'Ön Takım', 'Suspension', '/assets/renault/cat_suspension.webp', 'suspension', 6, 1),
+('brakes', 'سیستم ترمز', 'Fren Sistemi', 'Brake System', '/assets/renault/cat_brakes.webp', 'brakes', 7, 1)
+ON DUPLICATE KEY UPDATE
+  name_fa = VALUES(name_fa),
+  name_tr = VALUES(name_tr),
+  name_en = VALUES(name_en),
+  image_webp = VALUES(image_webp),
+  accent_icon = VALUES(accent_icon),
+  sort_order = VALUES(sort_order);
 
 -- ----------------------------------------------------------------------------
 -- 2. Password Reset Tokens Table (Time-Limited, Single-Use SHA-256 Digests)
@@ -65,7 +118,7 @@ CREATE TABLE IF NOT EXISTS parts (
   slug VARCHAR(64) NOT NULL,
   oem_code VARCHAR(64) NOT NULL,
   cross_ref_codes VARCHAR(255) NOT NULL DEFAULT '',
-  category ENUM('engine','brakes','suspension','filters','ignition','transmission','body') NOT NULL,
+  category VARCHAR(64) NOT NULL,
   renault_model VARCHAR(191) NOT NULL COMMENT 'Comma-separated canonical Renault model slugs (12 supported models)',
   engine_codes VARCHAR(255) NOT NULL DEFAULT '',
   name_fa VARCHAR(220) NOT NULL,
@@ -80,6 +133,7 @@ CREATE TABLE IF NOT EXISTS parts (
   specs_json JSON NOT NULL,
   price DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   price_toman BIGINT UNSIGNED DEFAULT NULL,
+  is_call_for_price TINYINT(1) NOT NULL DEFAULT 0,
   stock INT UNSIGNED NOT NULL DEFAULT 0,
   featured_priority SMALLINT UNSIGNED NOT NULL DEFAULT 100,
   image_webp VARCHAR(255) DEFAULT NULL,
@@ -111,10 +165,11 @@ CREATE TABLE IF NOT EXISTS orders (
   delivery_address TEXT NOT NULL,
   delivery_method ENUM('standard','express') NOT NULL DEFAULT 'standard',
   payment_method ENUM('online','cod','bank_transfer') NOT NULL DEFAULT 'online',
+  tracking_code VARCHAR(80) DEFAULT NULL,
   subtotal DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   shipping DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   total DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-  status ENUM('pending','confirmed','preparing','processing','shipped','delivered','cancelled') NOT NULL DEFAULT 'confirmed',
+  status ENUM('pending','paid','confirmed','preparing','processing','shipped','delivered','cancelled') NOT NULL DEFAULT 'pending',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
@@ -156,6 +211,38 @@ CREATE TABLE IF NOT EXISTS order_items (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
+-- 5b. Payments & Transactions Ledger Table
+--     Approving a payment atomically confirms the linked order in PDO TX.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS payments (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  order_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED DEFAULT NULL,
+  reference_code VARCHAR(64) NOT NULL,
+  tracking_code VARCHAR(80) NOT NULL DEFAULT '',
+  amount_toman BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  amount_usd DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  payment_method ENUM('online_gateway','card_to_card','cod') NOT NULL DEFAULT 'online_gateway',
+  receipt_url VARCHAR(255) DEFAULT NULL,
+  payer_name VARCHAR(120) NOT NULL DEFAULT '',
+  payer_mobile VARCHAR(32) NOT NULL DEFAULT '',
+  payer_email VARCHAR(191) NOT NULL DEFAULT '',
+  status ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+  verified_by VARCHAR(191) DEFAULT NULL,
+  verified_at DATETIME DEFAULT NULL,
+  notes VARCHAR(500) NOT NULL DEFAULT '',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uniq_payments_reference (reference_code),
+  KEY idx_payments_order (order_id),
+  KEY idx_payments_status_created (status, created_at),
+  CONSTRAINT fk_payments_order
+    FOREIGN KEY (order_id) REFERENCES orders (id)
+    ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
 -- 6. Supplier Partnership Applications Table
 --    Stores B2B Renault spare parts supplier applications reviewed in /admin.
 -- ----------------------------------------------------------------------------
@@ -176,6 +263,23 @@ CREATE TABLE IF NOT EXISTS supplier_applications (
   UNIQUE KEY uniq_supplier_reference (reference_code),
   KEY idx_supplier_status_created (status, created_at, id),
   KEY idx_supplier_created_id (created_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 6b. Admin Activity Audit Logs Table
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS admin_logs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  admin_email VARCHAR(191) NOT NULL,
+  action VARCHAR(64) NOT NULL,
+  entity_type VARCHAR(48) NOT NULL,
+  entity_id VARCHAR(64) NOT NULL DEFAULT '',
+  summary VARCHAR(500) NOT NULL,
+  ip_address VARCHAR(64) NOT NULL DEFAULT '',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_admin_logs_created (created_at, id),
+  KEY idx_admin_logs_entity (entity_type, entity_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
@@ -395,7 +499,7 @@ INSERT INTO supplier_applications (
   'بازرگانی قطعات اصلی پارس رنو',
   'حسین رضایی',
   '09123344556',
-  'import@renohadaf.com',
+  'import@renoarman.com',
   'تهران',
   'engine,brakes,suspension',
   'واردکننده مستقیم قطعات اصلی رنو مگان، تالیسمان و کولئوس از فرانسه',

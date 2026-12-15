@@ -302,7 +302,7 @@ test('mapBackendPartsResponse handles empty total_pages=0 and rejects unsafe ima
     {
       id: 'ren-test',
       oem_code: 'TEST123',
-      category: 'invalid_cat',
+      category: '../bad cat!',
       image_url: 'javascript:alert(1)',
       price_usd: 15,
       stock_count: -5,
@@ -312,5 +312,17 @@ test('mapBackendPartsResponse handles empty total_pages=0 and rejects unsafe ima
   assert.equal(normalized.category, 'engine');
   assert.equal(normalized.imageUrl, undefined);
   assert.equal(normalized.stockCount, 0);
+
+  const dynamicCatPart = normalizeBackendPart(
+    {
+      id: 'ren-dyn-test',
+      oem_code: 'DYN12345',
+      category: 'front-suspension',
+      price_usd: 25,
+      stock_count: 4,
+    },
+    'fa'
+  );
+  assert.equal(dynamicCatPart.category, 'front-suspension');
 });
 

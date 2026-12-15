@@ -302,10 +302,10 @@ export const FooterAndInfoModals: React.FC<FooterAndInfoModalsProps> = ({
             <div className="lg:col-span-2 flex flex-col items-start space-y-3.5 min-w-0">
               <h3 className="text-sm sm:text-base font-black text-[#F7C300] tracking-tight">
                 {lang === 'fa'
-                  ? 'راهنمای خرید'
+                  ? 'راهنمای خرید از رنوآرمان'
                   : lang === 'tr'
-                  ? 'Satın Alma Rehberi'
-                  : 'Shopping Guide'}
+                  ? 'Renoarman Satın Alma Rehberi'
+                  : 'Renoarman Buying Guide'}
               </h3>
               <ul className="w-full space-y-2.5 text-xs sm:text-[13px] font-bold text-[#D4D4D8] min-w-0">
                 <li>

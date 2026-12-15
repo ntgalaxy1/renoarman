@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Automated Post-Change Release Checklist Runner — Renohadaf (رنو هدف)
+ * Automated Post-Change Release Checklist Runner — Renoarman (رنوآرمان)
  *
  * Usage:
  *   npm run release:check
@@ -116,9 +116,9 @@ function auditAndroidAndSecrets() {
     process.exit(1);
   }
 
-  const zipStat = fs.statSync(path.join(ROOT_DIR, 'release/renohadaf-web-release.zip'));
+  const zipStat = fs.statSync(path.join(ROOT_DIR, 'release/renoarman-web-release.zip'));
   const zipKB = (zipStat.size / 1024).toFixed(1);
-  const androidZipName = `renohadaf-android-v${gradleVersionName}.zip`;
+  const androidZipName = `renoarman-android-v${gradleVersionName}.zip`;
   const androidZipPath = path.join(ROOT_DIR, 'release', androidZipName);
   const androidZipKB = fs.existsSync(androidZipPath)
     ? (fs.statSync(androidZipPath).size / 1024).toFixed(1)
@@ -129,11 +129,11 @@ function auditAndroidAndSecrets() {
     : 'N/A';
 
   console.log('\n====================================================================');
-  console.log(' POST-CHANGE RELEASE CHECKLIST — RENOARMAN / RENOHADAF (رنو هدف)');
+  console.log(' POST-CHANGE RELEASE CHECKLIST — RENOARMAN (رنوآرمان)');
   console.log('====================================================================');
   console.log(` [x] npm run lint & npm test passed`);
   console.log(` [x] release/renoarman-github.zip built (${githubZipKB} KB, ready for GitHub repo: renoarman)`);
-  console.log(` [x] release/renohadaf-web-release.zip built (${zipKB} KB, 0 broken assets)`);
+  console.log(` [x] release/renoarman-web-release.zip built (${zipKB} KB, 0 broken assets)`);
   console.log(` [x] release/${androidZipName} built (${androidZipKB} KB)`);
   console.log(` [x] Capacitor Android synced (android/app/src/main/assets/public)`);
   console.log(` [x] Zero secrets in dist/, release/, and tracked Android configs`);
@@ -141,7 +141,7 @@ function auditAndroidAndSecrets() {
   console.log('--------------------------------------------------------------------');
   console.log(' NEXT DEPLOYMENT ACTIONS:');
   console.log(' [ ] Upload release/renoarman-github.zip to GitHub repo `renoarman`');
-  console.log(' [ ] Extract release/renohadaf-web-release.zip into cPanel public_html');
+  console.log(' [ ] Extract release/renoarman-web-release.zip into cPanel public_html');
   console.log('     and verify /, /admin, /api/parts/list.php, /.well-known/assetlinks.json');
   console.log(' [ ] Increment versionCode before store upload, then run:');
   console.log('     - Google Play (.aab): cd android && ./gradlew bundleGooglePlayRelease');

@@ -1,6 +1,6 @@
 {
-  "appId": "com.renohadaf.store",
-  "appName": "Renohadaf | رنو هدف",
+  "appId": "com.renoarman.store",
+  "appName": "Renoarman | رنوآرمان",
   "webDir": "dist",
   "bundledWebRuntime": false,
   "server": {

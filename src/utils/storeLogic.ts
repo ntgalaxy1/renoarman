@@ -45,6 +45,7 @@ export const CANONICAL_PART_CATEGORIES: readonly Exclude<PartCategoryId, 'all'>[
 
 export const ORDER_STATUS_ALLOWLIST: readonly OrderStatus[] = [
   'pending',
+  'paid',
   'confirmed',
   'preparing',
   'processing',
@@ -532,7 +533,7 @@ export function deleteSparePartById(catalog: SparePart[], partId: string): Spare
 export function updatePartPricingAndStock(
   catalog: SparePart[],
   partId: string,
-  updates: { priceUsd?: number; priceToman?: number; stockCount?: number }
+  updates: { priceUsd?: number; priceToman?: number; stockCount?: number; callForPrice?: boolean }
 ): SparePart[] {
   return catalog.map((p) => {
     if (p.id !== partId) return p;
@@ -550,6 +551,7 @@ export function updatePartPricingAndStock(
         typeof updates.stockCount === 'number' && !Number.isNaN(updates.stockCount) && updates.stockCount >= 0
           ? Math.floor(updates.stockCount)
           : p.stockCount,
+      callForPrice: typeof updates.callForPrice === 'boolean' ? updates.callForPrice : p.callForPrice,
     };
   });
 }
@@ -622,7 +624,10 @@ export function validateAdminPartInput(
         : 'Enter a valid OEM code (3–64 alphanumeric/hyphen characters).';
   }
 
-  if (!(CANONICAL_PART_CATEGORIES as readonly string[]).includes(input.category)) {
+  const normalizedCategory = input.category.trim().toLowerCase();
+  const isValidDynamicSlug =
+    normalizedCategory !== 'all' && /^[a-z0-9][a-z0-9_-]{1,62}$/.test(normalizedCategory);
+  if (!(CANONICAL_PART_CATEGORIES as readonly string[]).includes(normalizedCategory) && !isValidDynamicSlug) {
     errors.category =
       lang === 'fa'
         ? 'دسته‌بندی قطعه معتبر نیست.'

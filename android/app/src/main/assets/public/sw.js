@@ -67,7 +67,7 @@ if (!self.define) {
     });
   };
 }
-define(['./workbox-5d155c7a'], (function (workbox) { 'use strict';
+define(['./workbox-cc6e3fe2'], (function (workbox) { 'use strict';
 
   self.skipWaiting();
   workbox.clientsClaim();
@@ -77,18 +77,6 @@ define(['./workbox-5d155c7a'], (function (workbox) { 'use strict';
    * See https://goo.gl/S9QRab
    */
   workbox.precacheAndRoute([{
-    "url": "index.html",
-    "revision": "e7d417039765a179146ac9d48f76038d"
-  }, {
-    "url": "icon.svg",
-    "revision": "22453aeed993292c7d258f12d1476ccd"
-  }, {
-    "url": "assets/index-Cv7GKVX1.css",
-    "revision": null
-  }, {
-    "url": "assets/renault/renoarman-logo.svg",
-    "revision": null
-  }, {
     "url": "apple-touch-icon.png",
     "revision": "f24217c714b1a77bef4c9d37fcba1677"
   }, {
@@ -108,14 +96,25 @@ define(['./workbox-5d155c7a'], (function (workbox) { 'use strict';
     "revision": "6ea1b5c4c912db735b3e8623eef88720"
   }], {});
   workbox.cleanupOutdatedCaches();
-  workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html")));
+  workbox.registerRoute(({
+    request
+  }) => request.mode === "navigate", new workbox.NetworkFirst({
+    "cacheName": "renoarman-pages-v2",
+    "networkTimeoutSeconds": 3,
+    plugins: [new workbox.ExpirationPlugin({
+      maxEntries: 10,
+      maxAgeSeconds: 86400
+    }), new workbox.CacheableResponsePlugin({
+      statuses: [0, 200]
+    })]
+  }), 'GET');
   workbox.registerRoute(({
     sameOrigin,
     url
-  }) => sameOrigin && /^\/assets\/.*\.js$/i.test(url.pathname), new workbox.CacheFirst({
-    "cacheName": "renoarman-js-chunks-v1",
+  }) => sameOrigin && /^\/assets\/.*\.(js|css)$/i.test(url.pathname), new workbox.CacheFirst({
+    "cacheName": "renoarman-assets-v2",
     plugins: [new workbox.ExpirationPlugin({
-      maxEntries: 60,
+      maxEntries: 80,
       maxAgeSeconds: 2592000
     }), new workbox.CacheableResponsePlugin({
       statuses: [0, 200]
@@ -124,11 +123,11 @@ define(['./workbox-5d155c7a'], (function (workbox) { 'use strict';
   workbox.registerRoute(({
     sameOrigin,
     url
-  }) => sameOrigin && /^\/assets\/.*\.(webp|png|svg)$/i.test(url.pathname), new workbox.CacheFirst({
-    "cacheName": "renoarman-media-cache-v1",
+  }) => sameOrigin && /^\/assets\/.*\.(webp|png|svg)$/i.test(url.pathname), new workbox.StaleWhileRevalidate({
+    "cacheName": "renoarman-media-v2",
     plugins: [new workbox.ExpirationPlugin({
       maxEntries: 80,
-      maxAgeSeconds: 2592000
+      maxAgeSeconds: 604800
     }), new workbox.CacheableResponsePlugin({
       statuses: [0, 200]
     })]
