@@ -219,7 +219,7 @@ test('mapBackendPartsResponse maps standardized PHP LIMIT/OFFSET JSON contract w
           oem_code: '963010191R',
           cross_ref_codes: ['963020183R'],
           category: 'body',
-          compatible_models: ['megane', 'fluence', 'unknown_model'],
+          compatible_models: ['megane', 'fluence', 'clio-5', 'bad model!', 'all'],
           engine_codes: ['K4M 1.6 16V'],
           name: 'آینه بغل مگان',
           short_desc: 'آینه بغل کامل برقی رنو مگان',
@@ -255,7 +255,7 @@ test('mapBackendPartsResponse maps standardized PHP LIMIT/OFFSET JSON contract w
   assert.equal(mapped.items[0].oemCode, '963010191R');
   assert.equal(mapped.items[0].name.fa, 'آینه بغل مگان');
   assert.equal(mapped.items[0].priceToman, 2900000);
-  assert.deepEqual(mapped.items[0].compatibleModels, ['megane', 'fluence']);
+  assert.deepEqual(mapped.items[0].compatibleModels, ['megane', 'fluence', 'clio-5']);
   assert.equal(mapped.items[0].imageUrl, '/assets/renault/prod_megane_mirror.webp');
 });
 

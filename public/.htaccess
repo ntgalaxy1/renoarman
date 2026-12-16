@@ -76,6 +76,9 @@ DirectoryIndex index.html
   # Block direct HTTP access to database/ folder
   RewriteRule ^database/ - [F,L]
 
+  # Block any script execution inside uploads/ while allowing static .webp assets
+  RewriteRule ^uploads/.*\.(php|phtml|php3|php4|php5|phar|cgi|pl|sh|py|jsp|asp|aspx)$ - [F,L]
+
   # Pass Authorization header through to PHP-FPM / CGI for Bearer tokens
   RewriteCond %{HTTP:Authorization} ^(.*)
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%1]

@@ -1,8 +1,11 @@
 -- ============================================================================
--- RENOARMAN (رنوآرمان) — Trilingual Renault Spare Parts E-Commerce Schema
+-- RENOARMAN (رنوآرمان) — Relational Trilingual Renault Spare Parts MySQL Schema
 -- Engine: MySQL 8.0+ / MariaDB 10.6+ (InnoDB / utf8mb4_unicode_ci)
 -- Target Environment: Shared / VPS cPanel Hosting + PHP 8+ PDO
 -- ============================================================================
+
+SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci;
+SET time_zone = '+00:00';
 
 CREATE DATABASE IF NOT EXISTS renoarman_db
   CHARACTER SET utf8mb4
@@ -11,10 +14,9 @@ CREATE DATABASE IF NOT EXISTS renoarman_db
 USE renoarman_db;
 
 -- ----------------------------------------------------------------------------
--- 1. Customers & Admin Accounts Table
+-- 1. Customers & Accounts Table
 --    Email serves as the unique login username. Passwords are stored strictly
 --    as password_hash(..., PASSWORD_DEFAULT) digests and never returned in APIs.
---    Admin access requires role = 'admin' or listing email in server ADMIN_EMAILS.
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS users (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -50,45 +52,85 @@ CREATE TABLE IF NOT EXISTS admin_users (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 1c. Dynamic Spare-Part Categories Table (Live Storefront + Admin CRUD)
+-- 2. Renault Vehicles Table (Trilingual: fa / tr / en)
+--    Referenced by parts.vehicle_id (ON DELETE SET NULL ON UPDATE CASCADE).
 -- ----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS categories (
+CREATE TABLE IF NOT EXISTS vehicles (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  slug VARCHAR(64) NOT NULL,
+  slug VARCHAR(100) NOT NULL,
   name_fa VARCHAR(160) NOT NULL,
   name_tr VARCHAR(160) NOT NULL,
   name_en VARCHAR(160) NOT NULL,
-  image_webp VARCHAR(255) DEFAULT NULL,
-  accent_icon VARCHAR(40) NOT NULL DEFAULT 'engine',
-  sort_order INT UNSIGNED NOT NULL DEFAULT 10,
+  short_name_fa VARCHAR(100) NOT NULL DEFAULT '',
+  short_name_tr VARCHAR(100) NOT NULL DEFAULT '',
+  short_name_en VARCHAR(100) NOT NULL DEFAULT '',
+  year_range VARCHAR(40) NOT NULL DEFAULT '',
+  engine_summary VARCHAR(160) NOT NULL DEFAULT '',
+  image_path VARCHAR(255) DEFAULT NULL,
+  sort_order INT NOT NULL DEFAULT 0,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uniq_vehicles_slug (slug),
+  KEY idx_vehicles_active_sort (is_active, sort_order)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO vehicles (
+  slug, name_fa, name_tr, name_en, short_name_fa, short_name_tr, short_name_en,
+  year_range, engine_summary, image_path, sort_order, is_active
+) VALUES
+('l90', 'لوازم یدکی رنو ال 90', 'Renault L90 Yedek Parça', 'Renault L90 Spare Parts', 'رنو ال 90', 'Renault L90', 'Renault L90', '2007–2024', 'K4M 1.6 16V · JH3 / DP2', '/assets/renault/car_renault_l90.webp', 1, 1),
+('sandero', 'لوازم یدکی رنو ساندرو', 'Renault Sandero Yedek Parça', 'Renault Sandero Spare Parts', 'رنو ساندرو', 'Renault Sandero', 'Renault Sandero', '2015–2025', 'K4M 1.6 16V · H4M · DP2', '/assets/renault/car_renault_sandero.webp', 2, 1),
+('megane', 'لوازم یدکی رنو مگان', 'Renault Megane Yedek Parça', 'Renault Megane Spare Parts', 'رنو مگان', 'Renault Megane', 'Renault Megane', '2006–2025', 'K4M 1.6 · F4R 2.0 16V', '/assets/renault/car_renault_megane.webp', 3, 1),
+('stepway', 'لوازم یدکی رنو استپوی', 'Renault Sandero Stepway Yedek Parça', 'Renault Stepway Spare Parts', 'رنو استپوی', 'Renault Stepway', 'Renault Stepway', '2016–2025', 'K4M 1.6 16V · AL4 / JH3', '/assets/renault/car_renault_stepway.webp', 4, 1),
+('talisman', 'لوازم یدکی رنو تالیسمان', 'Renault Talisman Yedek Parça', 'Renault Talisman Spare Parts', 'رنو تالیسمان', 'Renault Talisman', 'Renault Talisman', '2016–2024', 'M5Mt 1.6 TCe · 7DCT300', '/assets/renault/car_renault_talisman.webp', 5, 1),
+('duster', 'لوازم یدکی رنو داستر', 'Renault Duster Yedek Parça', 'Renault Duster Spare Parts', 'رنو داستر', 'Renault Duster', 'Renault Duster', '2012–2025', 'F4R 2.0 4WD · K4M 1.6', '/assets/renault/car_renault_duster.webp', 6, 1),
+('koleos', 'لوازم یدکی رنو کولئوس', 'Renault Koleos Yedek Parça', 'Renault Koleos Spare Parts', 'رنو کولئوس', 'Renault Koleos', 'Renault Koleos', '2014–2025', '2TR 2.5L 16V · X-Tronic', '/assets/renault/car_renault_koleos.webp', 7, 1),
+('symbol', 'لوازم یدکی رنو سیمبل', 'Renault Symbol Yedek Parça', 'Renault Symbol Spare Parts', 'رنو سیمبل', 'Renault Symbol', 'Renault Symbol', '2013–2024', 'K4M 1.6 16V · 1.5 dCi', '/assets/renault/car_renault_symbol.webp', 8, 1),
+('fluence', 'لوازم یدکی رنو فلوئنس', 'Renault Fluence Yedek Parça', 'Renault Fluence Spare Parts', 'رنو فلوئنس', 'Renault Fluence', 'Renault Fluence', '2010–2022', 'M4R 2.0 16V · CVT / MT', '/assets/renault/car_renault_fluence.webp', 9, 1),
+('safrane', 'لوازم یدکی رنو سفران', 'Renault Safrane Yedek Parça', 'Renault Safrane Spare Parts', 'رنو سفران', 'Renault Safrane', 'Renault Safrane', '2009–2018', '2ZV 2.5 V6 · M4R 2.0', '/assets/renault/car_renault_safrane.webp', 10, 1),
+('scala', 'لوازم یدکی رنو اسکالا', 'Renault Scala Yedek Parça', 'Renault Scala Spare Parts', 'رنو اسکالا', 'Renault Scala', 'Renault Scala', '2013–2019', 'M4R 2.0 16V · K4M 1.6', '/assets/renault/car_renault_scala.webp', 11, 1),
+('captur', 'لوازم یدکی رنو کپچر', 'Renault Captur Yedek Parça', 'Renault Captur Spare Parts', 'رنو کپچر', 'Renault Captur', 'Renault Captur', '2015–2025', 'H5Ft 1.2 TCe · DC4 EDC', '/assets/renault/car_renault_captur.webp', 12, 1);
+
+-- ----------------------------------------------------------------------------
+-- 3. Spare-Part Categories Table (Trilingual: fa / tr / en)
+--    Referenced by parts.category_id (ON DELETE RESTRICT ON UPDATE CASCADE).
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS categories (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  slug VARCHAR(120) NOT NULL,
+  name_fa VARCHAR(160) NOT NULL,
+  name_tr VARCHAR(160) NOT NULL,
+  name_en VARCHAR(160) NOT NULL,
+  description_fa TEXT NULL,
+  description_tr TEXT NULL,
+  description_en TEXT NULL,
+  image_path VARCHAR(255) DEFAULT NULL,
+  accent_icon VARCHAR(40) NOT NULL DEFAULT 'timing',
+  sort_order INT NOT NULL DEFAULT 0,
   is_active TINYINT(1) NOT NULL DEFAULT 1,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uniq_categories_slug (slug),
-  KEY idx_categories_sort (is_active, sort_order, id)
+  KEY idx_categories_active_sort (is_active, sort_order)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-INSERT INTO categories (slug, name_fa, name_tr, name_en, image_webp, accent_icon, sort_order, is_active) VALUES
-('filters', 'سیستم تهویه', 'Klima ve Filtreler', 'HVAC & Filters', '/assets/renault/cat_cooling.webp', 'filters', 1, 1),
-('transmission', 'گیربکس', 'Şanzıman', 'Gearbox', '/assets/renault/cat_gearbox.webp', 'clutch', 2, 1),
-('body', 'بدنه و کابین', 'Kaporta ve Kabin', 'Body & Cabin', '/assets/renault/cat_body.webp', 'radiator', 3, 1),
-('engine', 'موتوری', 'Motor Parçaları', 'Engine Parts', '/assets/renault/cat_engine.webp', 'timing', 4, 1),
-('ignition', 'برقی', 'Elektrik ve Ateşleme', 'Electrical', '/assets/renault/cat_electrical.webp', 'ignition', 5, 1),
-('suspension', 'جلوبندی', 'Ön Takım', 'Suspension', '/assets/renault/cat_suspension.webp', 'suspension', 6, 1),
-('brakes', 'سیستم ترمز', 'Fren Sistemi', 'Brake System', '/assets/renault/cat_brakes.webp', 'brakes', 7, 1)
-ON DUPLICATE KEY UPDATE
-  name_fa = VALUES(name_fa),
-  name_tr = VALUES(name_tr),
-  name_en = VALUES(name_en),
-  image_webp = VALUES(image_webp),
-  accent_icon = VALUES(accent_icon),
-  sort_order = VALUES(sort_order);
+INSERT IGNORE INTO categories (
+  slug, name_fa, name_tr, name_en, description_fa, description_tr, description_en,
+  image_path, accent_icon, sort_order, is_active
+) VALUES
+('filters', 'سیستم تهویه', 'Klima ve Filtreler', 'HVAC & Filters', 'فیلتر روغن، فیلتر هوا، فیلتر کابین و قطعات تهویه مطبوع اصلی رنو', 'Orijinal Renault yağ, hava, polen filtreleri ve klima parçaları', 'Genuine Renault oil, air, cabin filters and climate control components', '/assets/renault/cat_cooling.webp', 'filters', 1, 1),
+('transmission', 'گیربکس', 'Şanzıman', 'Gearbox', 'کیت کلاچ، گیربکس اتوماتیک EDC، بلبرینگ و قطعات انتقال قدرت', 'EDC çift kavrama seti, baskı balata ve şanzıman aktarma parçaları', 'EDC dual-clutch packs, clutch kits, actuators and drivetrain components', '/assets/renault/cat_gearbox.webp', 'clutch', 2, 1),
+('body', 'بدنه و کابین', 'Kaporta ve Kabin', 'Body & Cabin', 'چراغ جلو، آینه بغل، سپر، جلوپنجره و تزئینات بدنه اصلی رنو', 'Orijinal far, yan ayna, tampon ve kaporta trim parçaları', 'Headlamps, power mirrors, bumpers and exterior cabin trims', '/assets/renault/cat_body.webp', 'radiator', 3, 1),
+('engine', 'موتوری', 'Motor Parçaları', 'Engine Parts', 'کیت تسمه تایم، واترپمپ، واشر سرسیلندر و قطعات داخلی موتور K4M و F4R', 'Triger seti, devirdaim, conta ve K4M/F4R motor mekanik parçaları', 'Timing belt kits, water pumps, gaskets and core Renault engine components', '/assets/renault/cat_engine.webp', 'timing', 4, 1),
+('ignition', 'برقی', 'Elektrik ve Ateşleme', 'Electrical', 'شمع ایریدیوم، کوئل، سنسورها، دینام و قطعات الکترونیکی خودروهای رنو', 'İridyum buji, ateşleme bobini, sensörler ve elektrik aksamı', 'Laser iridium spark plugs, ignition coils, sensors and alternators', '/assets/renault/cat_electrical.webp', 'ignition', 5, 1),
+('suspension', 'جلوبندی', 'Ön Takım', 'Suspension', 'کمک‌فنر، طبق، سیبک، میل موجگیر و قطعات سیستم تعلیق و فرمان', 'Gazlı amortisör, salıncak, rotil ve süspansiyon ön takım parçaları', 'Gas shock absorbers, control arms, ball joints and steering linkage', '/assets/renault/cat_suspension.webp', 'suspension', 6, 1),
+('brakes', 'سیستم ترمز', 'Fren Sistemi', 'Brake System', 'دیسک ترمز، لنت جلو و عقب، بوستر و قطعات ایمنی ترمز اصلی رنو', 'Havalandırmalı fren diski, ön/arka balata ve fren hidrolik parçaları', 'Ventilated brake rotors, ceramic brake pads and hydraulic safety parts', '/assets/renault/cat_brakes.webp', 'brakes', 7, 1);
 
 -- ----------------------------------------------------------------------------
--- 2. Password Reset Tokens Table (Time-Limited, Single-Use SHA-256 Digests)
---    Stores only the SHA-256 hash of a random_bytes(32) token; raw token is
---    never persisted in MySQL.
+-- 4. Password Reset Tokens Table (Time-Limited, Single-Use SHA-256 Digests)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS password_resets (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -108,52 +150,84 @@ CREATE TABLE IF NOT EXISTS password_resets (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 3. Renault Genuine & OEM Spare Parts Catalog (Trilingual: fa / tr / en)
---    AUTO_INCREMENT integer primary key `id` for Admin CRUD endpoints plus
---    canonical `slug` for stable storefront links and `is_active` for safe
---    soft-deactivation when referenced by historical order_items.
+-- 5. Renault Genuine & OEM Spare Parts Catalog (Relational + Trilingual)
+--    Explicit Foreign Keys:
+--      - vehicle_id  -> vehicles(id)   ON DELETE SET NULL ON UPDATE CASCADE
+--      - category_id -> categories(id) ON DELETE RESTRICT ON UPDATE CASCADE
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS parts (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  slug VARCHAR(64) NOT NULL,
+  vehicle_id BIGINT UNSIGNED NULL,
+  category_id BIGINT UNSIGNED NOT NULL,
+  slug VARCHAR(80) NOT NULL,
   oem_code VARCHAR(64) NOT NULL,
   cross_ref_codes VARCHAR(255) NOT NULL DEFAULT '',
-  category VARCHAR(64) NOT NULL,
-  renault_model VARCHAR(191) NOT NULL COMMENT 'Comma-separated canonical Renault model slugs (12 supported models)',
+  category VARCHAR(120) NOT NULL,
+  renault_model VARCHAR(255) NOT NULL DEFAULT '' COMMENT 'Comma-separated compatible Renault vehicle slugs',
   engine_codes VARCHAR(255) NOT NULL DEFAULT '',
   name_fa VARCHAR(220) NOT NULL,
   name_tr VARCHAR(220) NOT NULL,
   name_en VARCHAR(220) NOT NULL,
-  desc_fa TEXT NOT NULL,
-  desc_tr TEXT NOT NULL,
-  desc_en TEXT NOT NULL,
+  description_fa TEXT NOT NULL,
+  description_tr TEXT NOT NULL,
+  description_en TEXT NOT NULL,
   origin_fa VARCHAR(160) NOT NULL DEFAULT '',
   origin_tr VARCHAR(160) NOT NULL DEFAULT '',
   origin_en VARCHAR(160) NOT NULL DEFAULT '',
   specs_json JSON NOT NULL,
-  price DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  price DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   price_toman BIGINT UNSIGNED DEFAULT NULL,
   is_call_for_price TINYINT(1) NOT NULL DEFAULT 0,
-  stock INT UNSIGNED NOT NULL DEFAULT 0,
+  stock_qty INT NOT NULL DEFAULT 0,
   featured_priority SMALLINT UNSIGNED NOT NULL DEFAULT 100,
-  image_webp VARCHAR(255) DEFAULT NULL,
+  image_path VARCHAR(255) DEFAULT NULL,
   svg_diagram_type VARCHAR(32) NOT NULL DEFAULT 'timing',
+  is_featured TINYINT(1) NOT NULL DEFAULT 0,
   is_active TINYINT(1) NOT NULL DEFAULT 1,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uniq_parts_slug (slug),
   UNIQUE KEY uniq_parts_oem_code (oem_code),
-  KEY idx_parts_active_featured (is_active, featured_priority, created_at, id),
-  KEY idx_parts_active_category (is_active, category, stock, price),
+  KEY idx_parts_vehicle_id (vehicle_id),
+  KEY idx_parts_category_id (category_id),
+  KEY idx_parts_oem_code (oem_code),
+  KEY idx_parts_active_id (is_active, id),
+  KEY idx_parts_active_featured (is_active, is_featured, featured_priority, created_at, id),
+  KEY idx_parts_active_category (is_active, category, stock_qty, price),
   KEY idx_parts_renault_model (renault_model),
-  KEY idx_parts_category (category),
-  KEY idx_parts_created_id (created_at, id),
-  KEY idx_parts_stock_price_id (stock, price, id)
+  CONSTRAINT fk_parts_vehicle
+    FOREIGN KEY (vehicle_id) REFERENCES vehicles (id)
+    ON DELETE SET NULL ON UPDATE CASCADE,
+  CONSTRAINT fk_parts_category
+    FOREIGN KEY (category_id) REFERENCES categories (id)
+    ON DELETE RESTRICT ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 4. Customer Orders Table (Atomic Server-Calculated Totals & Full Workflow)
+-- 5b. Spare Part Price Change History Table (Relational Audit Trail)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS part_price_history (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  part_id BIGINT UNSIGNED NOT NULL,
+  old_price DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  new_price DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  old_price_toman BIGINT UNSIGNED DEFAULT NULL,
+  new_price_toman BIGINT UNSIGNED DEFAULT NULL,
+  changed_by VARCHAR(191) NOT NULL,
+  change_reason VARCHAR(255) NOT NULL DEFAULT '',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_part_price_history_part_created (part_id, created_at),
+  KEY idx_part_price_history_created (created_at, id),
+  CONSTRAINT fk_part_price_history_part
+    FOREIGN KEY (part_id) REFERENCES parts (id)
+    ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 6. Customer Orders Table
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS orders (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -166,9 +240,9 @@ CREATE TABLE IF NOT EXISTS orders (
   delivery_method ENUM('standard','express') NOT NULL DEFAULT 'standard',
   payment_method ENUM('online','cod','bank_transfer') NOT NULL DEFAULT 'online',
   tracking_code VARCHAR(80) DEFAULT NULL,
-  subtotal DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-  shipping DECIMAL(10,2) NOT NULL DEFAULT 0.00,
-  total DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  subtotal DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  shipping DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  total DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   status ENUM('pending','paid','confirmed','preparing','processing','shipped','delivered','cancelled') NOT NULL DEFAULT 'pending',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -182,21 +256,19 @@ CREATE TABLE IF NOT EXISTS orders (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 5. Order Line Items Table
---    Links to `parts.id` (ON DELETE RESTRICT) so referenced parts cannot be
---    hard-deleted and break order history; admin delete soft-deactivates them.
+-- 7. Order Line Items Table
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS order_items (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   order_id BIGINT UNSIGNED NOT NULL,
   part_db_id BIGINT UNSIGNED DEFAULT NULL,
-  part_id VARCHAR(64) NOT NULL,
+  part_id VARCHAR(80) NOT NULL,
   oem_code VARCHAR(64) NOT NULL,
   title_fa VARCHAR(220) NOT NULL,
   title_tr VARCHAR(220) NOT NULL,
   title_en VARCHAR(220) NOT NULL,
-  unit_price DECIMAL(10,2) NOT NULL,
-  line_total DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  unit_price DECIMAL(14,2) NOT NULL,
+  line_total DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   quantity INT UNSIGNED NOT NULL DEFAULT 1,
   PRIMARY KEY (id),
   KEY idx_order_items_order (order_id),
@@ -211,8 +283,7 @@ CREATE TABLE IF NOT EXISTS order_items (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 5b. Payments & Transactions Ledger Table
---     Approving a payment atomically confirms the linked order in PDO TX.
+-- 8. Payments & Transactions Ledger Table
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS payments (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -221,7 +292,7 @@ CREATE TABLE IF NOT EXISTS payments (
   reference_code VARCHAR(64) NOT NULL,
   tracking_code VARCHAR(80) NOT NULL DEFAULT '',
   amount_toman BIGINT UNSIGNED NOT NULL DEFAULT 0,
-  amount_usd DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  amount_usd DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   payment_method ENUM('online_gateway','card_to_card','cod') NOT NULL DEFAULT 'online_gateway',
   receipt_url VARCHAR(255) DEFAULT NULL,
   payer_name VARCHAR(120) NOT NULL DEFAULT '',
@@ -243,8 +314,7 @@ CREATE TABLE IF NOT EXISTS payments (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 6. Supplier Partnership Applications Table
---    Stores B2B Renault spare parts supplier applications reviewed in /admin.
+-- 9. Supplier Partnership Applications Table
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS supplier_applications (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -254,7 +324,7 @@ CREATE TABLE IF NOT EXISTS supplier_applications (
   mobile VARCHAR(32) NOT NULL,
   email VARCHAR(191) NOT NULL,
   city VARCHAR(100) NOT NULL,
-  part_categories VARCHAR(255) NOT NULL COMMENT 'Comma-separated canonical part category slugs',
+  part_categories VARCHAR(255) NOT NULL COMMENT 'Comma-separated category slugs',
   notes TEXT NOT NULL,
   status ENUM('pending','reviewed','approved','rejected') NOT NULL DEFAULT 'pending',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -266,7 +336,7 @@ CREATE TABLE IF NOT EXISTS supplier_applications (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 6b. Admin Activity Audit Logs Table
+-- 10. Admin Activity Audit Logs Table
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS admin_logs (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -283,19 +353,20 @@ CREATE TABLE IF NOT EXISTS admin_logs (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 7. Seed Catalog (9 Active RENOARMAN Spare Parts Across All 12 Renault Models)
---    Models: l90, sandero, megane, stepway, talisman, duster,
---            koleos, symbol, fluence, safrane, scala, captur
---    Idempotent upsert keyed on unique slug / oem_code.
+-- 11. Idempotent Starter Parts Seed (Never overwrites existing edited records)
+--     Links each part to real vehicles(id) and categories(id) via subqueries.
 -- ----------------------------------------------------------------------------
-INSERT INTO parts (
-  slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
+INSERT IGNORE INTO parts (
+  vehicle_id, category_id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
   name_fa, name_tr, name_en,
-  desc_fa, desc_tr, desc_en,
+  description_fa, description_tr, description_en,
   origin_fa, origin_tr, origin_en,
-  specs_json, price, price_toman, stock, featured_priority, image_webp, svg_diagram_type, is_active
+  specs_json, price, price_toman, is_call_for_price, stock_qty, featured_priority,
+  image_path, svg_diagram_type, is_featured, is_active
 ) VALUES
 (
+  (SELECT id FROM vehicles WHERE slug = 'megane' LIMIT 1),
+  (SELECT id FROM categories WHERE slug = 'ignition' LIMIT 1),
   'ren-8200568671',
   '8200568671',
   '7700875000,2244800Q0A,224018760R',
@@ -312,9 +383,11 @@ INSERT INTO parts (
   'Orijinal Fransa (Mais / NGK)',
   'Made in France (Renault / NGK OEM)',
   '[{"label":{"fa":"فاصله دهانه شمع","tr":"Buji Tırnak Aralığı","en":"Spark Plug Electrode Gap"},"value":"0.9 mm Iridium-Platinum"},{"label":{"fa":"ولتاژ و مقاومت","tr":"Çıkış Voltajı","en":"Dielectric Rating"},"value":"34,000 V Peak / 5 kΩ Resistor"},{"label":{"fa":"کد فنی رنو","tr":"Buji OEM Kodu","en":"Renault OEM Code"},"value":"224018760R / 8200568671"}]',
-  24.00, 850000, 38, 190, '/assets/renault/prod_megane_sparkplug.webp', 'ignition', 1
+  24.00, 850000, 0, 38, 190, '/assets/renault/prod_megane_sparkplug.webp', 'ignition', 1, 1
 ),
 (
+  (SELECT id FROM vehicles WHERE slug = 'megane' LIMIT 1),
+  (SELECT id FROM categories WHERE slug = 'body' LIMIT 1),
   'ren-963010191r',
   '963010191R',
   '963020183R,7701477251,963650005R',
@@ -331,9 +404,11 @@ INSERT INTO parts (
   'Orijinal Mais Üretimi',
   'Renault Mais OEM Genuine',
   '[{"label":{"fa":"مکانیزم تنظیم","tr":"Ayar Mekanizması","en":"Adjustment Type"},"value":"Electric Motor + Heated Glass"},{"label":{"fa":"سوکت اتصال","tr":"Soket Yapısı","en":"Connector Pinout"},"value":"7-Pin OEM Waterproof Plug"},{"label":{"fa":"نوع شیشه آینه","tr":"Ayna Camı Tipi","en":"Mirror Lens"},"value":"Aspherical Anti-Glare Chrome"}]',
-  68.00, 2900000, 16, 180, '/assets/renault/prod_megane_mirror.webp', 'alternator', 1
+  68.00, 2900000, 0, 16, 180, '/assets/renault/prod_megane_mirror.webp', 'alternator', 1, 1
 ),
 (
+  (SELECT id FROM vehicles WHERE slug = 'sandero' LIMIT 1),
+  (SELECT id FROM categories WHERE slug = 'filters' LIMIT 1),
   'ren-152089599r',
   '152089599R',
   '8200768913,165467674R,164004350R',
@@ -350,9 +425,11 @@ INSERT INTO parts (
   'Fransa Orijinal (Purflux / Mais)',
   'Made in France (Purflux OEM)',
   '[{"label":{"fa":"رزوه فیلتر روغن","tr":"Yağ Filtresi Diş Ölçüsü","en":"Oil Filter Thread"},"value":"M20 x 1.5 (1.3 Bar Bypass)"},{"label":{"fa":"دقت فیلتراسیون","tr":"Filtrasyon Hassasiyeti","en":"Filtration Efficiency"},"value":"99.6% @ 15 Microns"},{"label":{"fa":"کد فنی اصلی رنو","tr":"Orijinal OEM Kodu","en":"Genuine OEM Code"},"value":"152089599R / 8200768913"}]',
-  46.00, 470000, 64, 170, '/assets/renault/prod_sandero_filter.webp', 'filters', 1
+  46.00, 470000, 0, 64, 170, '/assets/renault/prod_sandero_filter.webp', 'filters', 1, 1
 ),
 (
+  (SELECT id FROM vehicles WHERE slug = 'l90' LIMIT 1),
+  (SELECT id FROM categories WHERE slug = 'brakes' LIMIT 1),
   'ren-402060010r',
   '402060010R',
   '410607115R,402064151R,DF4381S',
@@ -369,9 +446,11 @@ INSERT INTO parts (
   'Avrupa OEM (Mais / Brembo Spec)',
   'EU OEM Spec (France / Spain)',
   '[{"label":{"fa":"قطر و ضخامت دیسک","tr":"Disk Çapı ve Kalınlık","en":"Rotor Diameter / Thickness"},"value":"280–296 mm / 24.0 mm Ventilated"},{"label":{"fa":"آلیاژ و پوشش","tr":"Alaşım ve Kaplama","en":"Metallurgy & Coating"},"value":"GG15HC High-Carbon Anti-Rust"},{"label":{"fa":"شماره فنی رنو","tr":"Renault OEM Kodu","en":"Renault OEM Ref"},"value":"402060010R / 7701207829"}]',
-  164.00, 2800000, 24, 160, '/assets/renault/prod_l90_disc.webp', 'brakes', 1
+  164.00, 2800000, 0, 24, 160, '/assets/renault/prod_l90_disc.webp', 'brakes', 1, 1
 ),
 (
+  (SELECT id FROM vehicles WHERE slug = 'l90' LIMIT 1),
+  (SELECT id FROM categories WHERE slug = 'suspension' LIMIT 1),
   'ren-543020058r',
   '543020058R',
   '543024726R,8200811407,KYB-338738',
@@ -388,9 +467,11 @@ INSERT INTO parts (
   'Orijinal Mais / Monroe OEM',
   'Renault OEM Genuine',
   '[{"label":{"fa":"نوع عملکرد کمک","tr":"Amortisör Tipi","en":"Damping System"},"value":"Twin-Tube Gas Pressurized"},{"label":{"fa":"قطر میله پیستون","tr":"Piston Mili Çapı","en":"Piston Rod Diameter"},"value":"22.0 mm Hard-Chrome"},{"label":{"fa":"محور نصب","tr":"Montaj Konumu","en":"Axle Position"},"value":"Front Left / Right Symmetric"}]',
-  129.00, 3200000, 19, 150, '/assets/renault/prod_l90_shock.webp', 'suspension', 1
+  129.00, 3200000, 0, 19, 150, '/assets/renault/prod_l90_shock.webp', 'suspension', 1, 1
 ),
 (
+  (SELECT id FROM vehicles WHERE slug = 'megane' LIMIT 1),
+  (SELECT id FROM categories WHERE slug = 'body' LIMIT 1),
   'ren-260109807r',
   '260109807R',
   '260605636R,7701063218,VALEO-043821',
@@ -407,9 +488,11 @@ INSERT INTO parts (
   'Fransa Orijinal (Valeo / Mais)',
   'Made in France (Valeo OEM)',
   '[{"label":{"fa":"سیستم اپتیکال","tr":"Optik Sistem","en":"Optical Assembly"},"value":"Ellipsoidal Projector + LED DRL"},{"label":{"fa":"موتور تنظیم نور","tr":"Seviye Motoru","en":"Beam Leveling"},"value":"Integrated Electric Actuator"},{"label":{"fa":"پوشش طلق","tr":"Cam Kaplaması","en":"Lens Coating"},"value":"Anti-UV Scratch-Resistant Hardcoat"}]',
-  112.00, 4500000, 14, 140, '/assets/renault/prod_megane_headlight.webp', 'alternator', 1
+  112.00, 4500000, 0, 14, 140, '/assets/renault/prod_megane_headlight.webp', 'alternator', 1, 1
 ),
 (
+  (SELECT id FROM vehicles WHERE slug = 'l90' LIMIT 1),
+  (SELECT id FROM categories WHERE slug = 'engine' LIMIT 1),
   'ren-130c17529r',
   '130C17529R',
   '7701477023,130C13191R,CT1126WP1',
@@ -426,9 +509,11 @@ INSERT INTO parts (
   'Fransa Üretimi (Mais Orijinal)',
   'Made in France (Renault Genuine)',
   '[{"label":{"fa":"تعداد دندانه و عرض","tr":"Diş Sayısı / Genişlik","en":"Teeth / Belt Width"},"value":"132 Teeth / 27.0 mm"},{"label":{"fa":"بازه تعویض استاندارد","tr":"Önerilen Değişim Aralığı","en":"Service Interval"},"value":"60,000 km / 4 Years"},{"label":{"fa":"کد فنی جایگزین","tr":"Alternatif OEM Kodu","en":"Cross-Reference OEM"},"value":"7701477023"}]',
-  138.00, 3850000, 24, 130, '/assets/renault/prod_timing_belt.webp', 'timing', 1
+  138.00, 3850000, 0, 24, 130, '/assets/renault/prod_timing_belt.webp', 'timing', 1, 1
 ),
 (
+  (SELECT id FROM vehicles WHERE slug = 'talisman' LIMIT 1),
+  (SELECT id FROM categories WHERE slug = 'transmission' LIMIT 1),
   'ren-302057505r',
   '302057505R',
   '7701479062,306206219R,622316233',
@@ -445,9 +530,11 @@ INSERT INTO parts (
   'Almanya Üretimi (LuK / Mais Orijinal)',
   'Made in Germany (LuK / Renault OEM)',
   '[{"label":{"fa":"سازگاری گیربکس","tr":"Uyumlu Şanzıman Tipi","en":"Transmission Code"},"value":"Renault EDC DC4 / DW5"},{"label":{"fa":"قطر صفحه کلاچ","tr":"Kavrama Çapı","en":"Clutch Disc Diameter"},"value":"215 mm / Dual Friction"},{"label":{"fa":"تجهیزات همراه","tr":"Set İçeriği","en":"Kit Contents"},"value":"Clutch Drum + Fork A/B + Bearings"}]',
-  495.00, 18900000, 9, 120, '/assets/renault/prod_edc_clutch.webp', 'clutch', 1
+  495.00, 18900000, 0, 9, 120, '/assets/renault/prod_edc_clutch.webp', 'clutch', 1, 1
 ),
 (
+  (SELECT id FROM vehicles WHERE slug = 'l90' LIMIT 1),
+  (SELECT id FROM categories WHERE slug = 'filters' LIMIT 1),
   'ren-214100063r',
   '214100063R',
   '8200735039,214104318R,NRF-53814',
@@ -464,35 +551,13 @@ INSERT INTO parts (
   'Bursa Valeo / Mais Orijinal Üretim',
   'Made in France / Turkey (Valeo OEM)',
   '[{"label":{"fa":"استاندارد گاز مبرد","tr":"Soğutucu Gaz Tipi","en":"Refrigerant Spec"},"value":"R134a / R1234yf Dual-Spec"},{"label":{"fa":"فشار تست هیدرولیک","tr":"Test Basıncı","en":"Pressure Tested"},"value":"2.5 Bar Leak-Verified"},{"label":{"fa":"ساختار شبکه","tr":"Malzeme Yapısı","en":"Material Construction"},"value":"3003 Aluminum + Digital LIN-Bus"}]',
-  98.00, 3450000, 22, 110, '/assets/renault/prod_ac_radiator.webp', 'radiator', 1
-)
-ON DUPLICATE KEY UPDATE
-  cross_ref_codes = VALUES(cross_ref_codes),
-  category = VALUES(category),
-  renault_model = VALUES(renault_model),
-  engine_codes = VALUES(engine_codes),
-  name_fa = VALUES(name_fa),
-  name_tr = VALUES(name_tr),
-  name_en = VALUES(name_en),
-  desc_fa = VALUES(desc_fa),
-  desc_tr = VALUES(desc_tr),
-  desc_en = VALUES(desc_en),
-  origin_fa = VALUES(origin_fa),
-  origin_tr = VALUES(origin_tr),
-  origin_en = VALUES(origin_en),
-  specs_json = VALUES(specs_json),
-  price = VALUES(price),
-  price_toman = VALUES(price_toman),
-  stock = VALUES(stock),
-  featured_priority = VALUES(featured_priority),
-  image_webp = VALUES(image_webp),
-  svg_diagram_type = VALUES(svg_diagram_type),
-  is_active = VALUES(is_active);
+  98.00, 3450000, 0, 22, 110, '/assets/renault/prod_ac_radiator.webp', 'radiator', 1, 1
+);
 
 -- ----------------------------------------------------------------------------
--- 8. Seed Initial Supplier Application (Idempotent)
+-- 12. Idempotent Initial Supplier Application Seed
 -- ----------------------------------------------------------------------------
-INSERT INTO supplier_applications (
+INSERT IGNORE INTO supplier_applications (
   reference_code, company_name, contact_person, mobile, email, city, part_categories, notes, status
 ) VALUES (
   'SUP-734120',
@@ -504,28 +569,4 @@ INSERT INTO supplier_applications (
   'engine,brakes,suspension',
   'واردکننده مستقیم قطعات اصلی رنو مگان، تالیسمان و کولئوس از فرانسه',
   'pending'
-)
-ON DUPLICATE KEY UPDATE
-  company_name = VALUES(company_name),
-  contact_person = VALUES(contact_person),
-  mobile = VALUES(mobile),
-  email = VALUES(email),
-  city = VALUES(city),
-  part_categories = VALUES(part_categories),
-  notes = VALUES(notes);
-
--- ----------------------------------------------------------------------------
--- 9. Upgrade Migration Reference (Run only on pre-existing v1/v2 databases)
--- ----------------------------------------------------------------------------
--- ALTER TABLE users
---   ADD COLUMN role ENUM('customer','admin') NOT NULL DEFAULT 'customer' AFTER password_hash,
---   ADD KEY idx_users_role (role);
---
--- ALTER TABLE orders
---   MODIFY COLUMN status ENUM('pending','confirmed','preparing','processing','shipped','delivered','cancelled') NOT NULL DEFAULT 'confirmed';
---
--- ALTER TABLE parts
---   ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1 AFTER svg_diagram_type;
---
--- -- Promote an existing registered user to admin:
--- UPDATE users SET role = 'admin' WHERE email = 'admin@renoarman.com';
+);

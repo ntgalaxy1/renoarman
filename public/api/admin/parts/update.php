@@ -5,17 +5,19 @@ declare(strict_types=1);
  * RENOARMAN (رنوآرمان) — Admin Update Spare Part Endpoint
  * Route: POST or PUT /api/admin/parts/update.php
  *
- * Requires a valid positive integer `id` (400 if invalid, 404 if not found),
- * validates every supplied field (names, OEM code, canonical Renault models,
- * category, non-negative price, integer stock_qty, safe WebP image, is_active),
- * commits automatically in MySQL, and returns the updated record.
+ * Updates spare part fields with relational `vehicle_id` / `category_id` FK
+ * resolution, optional JPEG/PNG/WebP upload conversion or automatic dark-studio
+ * `.webp` generation under `/uploads/webp/parts/`, atomic PDO transaction
+ * persistence, and rollback file cleanup on DB failure.
  */
 
 require_once __DIR__ . '/../../db.php';
 require_once __DIR__ . '/helpers.php';
+require_once __DIR__ . '/../media/webp_storage.php';
 
 $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? ''));
-$input = readRequestPayload();
+$isMultipart = !empty($_FILES) || str_contains(strtolower((string) ($_SERVER['CONTENT_TYPE'] ?? '')), 'multipart/form-data');
+$input = $isMultipart ? $_POST : readRequestPayload();
 $lang = getActiveLang($input);
 
 if (!in_array($method, ['POST', 'PUT'], true)) {
@@ -46,6 +48,8 @@ if ($partId === null) {
     ], 400);
 }
 
+$newlyCreatedWebpPath = null;
+
 try {
     $pdo = getDbConnection();
     $admin = requireAdminUser($pdo, $lang);
@@ -53,11 +57,11 @@ try {
     $pdo->beginTransaction();
 
     $existingStmt = $pdo->prepare(
-        'SELECT id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
-                name_fa, name_tr, name_en, desc_fa, desc_tr, desc_en,
+        'SELECT id, vehicle_id, category_id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
+                name_fa, name_tr, name_en, description_fa, description_tr, description_en,
                 origin_fa, origin_tr, origin_en, specs_json,
-                price, price_toman, is_call_for_price, stock, featured_priority, image_webp,
-                svg_diagram_type, is_active, created_at, updated_at
+                price, price_toman, is_call_for_price, stock_qty, featured_priority, image_path,
+                svg_diagram_type, is_featured, is_active, created_at, updated_at
          FROM parts
          WHERE id = :id
          FOR UPDATE'
@@ -119,21 +123,39 @@ try {
         }
     }
 
+    $parsedModelsList = null;
     if (array_key_exists('renault_model', $input) || array_key_exists('compatible_models', $input)) {
         $modelsRes = parseAdminRenaultModels($input['renault_model'] ?? ($input['compatible_models'] ?? ''), $lang);
         if (!$modelsRes['ok']) {
             $fieldErrors['renault_model'] = (string) $modelsRes['error'];
         } else {
             $updates['renault_model'] = [$modelsRes['csv'], PDO::PARAM_STR];
+            $parsedModelsList = $modelsRes['models'];
         }
     }
 
-    if (array_key_exists('category', $input)) {
-        $cat = normalizePartCategoryFilter(normalizeTextInput($input['category'], 64));
-        if (!is_string($cat)) {
+    if (array_key_exists('vehicle_id', $input) || $parsedModelsList !== null) {
+        $explicitVehicleId = parsePositiveIntId($input['vehicle_id'] ?? null);
+        $modelsForLookup = $parsedModelsList ?? splitCsvColumn((string) $existing['renault_model']);
+        $resolvedVehicleId = resolveVehicleFk($pdo, $explicitVehicleId, $modelsForLookup);
+        if ($resolvedVehicleId === null) {
+            $updates['vehicle_id'] = [null, PDO::PARAM_NULL];
+        } else {
+            $updates['vehicle_id'] = [$resolvedVehicleId, PDO::PARAM_INT];
+        }
+    }
+
+    if (array_key_exists('category_id', $input) || array_key_exists('category', $input)) {
+        $catIdInput = parsePositiveIntId($input['category_id'] ?? null);
+        $catSlugInput = array_key_exists('category', $input)
+            ? normalizePartCategoryFilter(normalizeTextInput($input['category'], 120))
+            : null;
+        $resolvedCategory = resolveCategoryFk($pdo, $catIdInput, is_string($catSlugInput) ? $catSlugInput : null);
+        if ($resolvedCategory === null) {
             $fieldErrors['category'] = trMsg($lang, 'دسته‌بندی قطعه معتبر نیست.', 'Geçersiz parça kategorisi.', 'Invalid spare part category.');
         } else {
-            $updates['category'] = [$cat, PDO::PARAM_STR];
+            $updates['category_id'] = [$resolvedCategory['id'], PDO::PARAM_INT];
+            $updates['category'] = [$resolvedCategory['slug'], PDO::PARAM_STR];
         }
     }
 
@@ -164,18 +186,18 @@ try {
         if ($stockQty === null) {
             $fieldErrors['stock_qty'] = trMsg($lang, 'موجودی انبار باید عدد صحیح غیرمنفی باشد.', 'Stok adedi negatif olmayan tam sayı olmalıdır.', 'stock_qty must be a non-negative integer.');
         } else {
-            $updates['stock'] = [$stockQty, PDO::PARAM_INT];
+            $updates['stock_qty'] = [$stockQty, PDO::PARAM_INT];
         }
     }
 
-    if (array_key_exists('desc_fa', $input)) {
-        $updates['desc_fa'] = [normalizeTextInput($input['desc_fa'], 2000), PDO::PARAM_STR];
+    if (array_key_exists('description_fa', $input) || array_key_exists('desc_fa', $input)) {
+        $updates['description_fa'] = [normalizeTextInput($input['description_fa'] ?? ($input['desc_fa'] ?? ''), 2000), PDO::PARAM_STR];
     }
-    if (array_key_exists('desc_tr', $input)) {
-        $updates['desc_tr'] = [normalizeTextInput($input['desc_tr'], 2000), PDO::PARAM_STR];
+    if (array_key_exists('description_tr', $input) || array_key_exists('desc_tr', $input)) {
+        $updates['description_tr'] = [normalizeTextInput($input['description_tr'] ?? ($input['desc_tr'] ?? ''), 2000), PDO::PARAM_STR];
     }
-    if (array_key_exists('desc_en', $input)) {
-        $updates['desc_en'] = [normalizeTextInput($input['desc_en'], 2000), PDO::PARAM_STR];
+    if (array_key_exists('description_en', $input) || array_key_exists('desc_en', $input)) {
+        $updates['description_en'] = [normalizeTextInput($input['description_en'] ?? ($input['desc_en'] ?? ''), 2000), PDO::PARAM_STR];
     }
     if (array_key_exists('origin_fa', $input)) {
         $updates['origin_fa'] = [normalizeTextInput($input['origin_fa'], 160), PDO::PARAM_STR];
@@ -195,21 +217,29 @@ try {
     if (array_key_exists('specs', $input) || array_key_exists('specs_json', $input)) {
         $updates['specs_json'] = [normalizeSpecsJsonInput($input['specs'] ?? ($input['specs_json'] ?? [])), PDO::PARAM_STR];
     }
-    if (array_key_exists('image_webp', $input) || array_key_exists('image_url', $input)) {
-        $img = sanitizeWebpImagePath($input['image_webp'] ?? ($input['image_url'] ?? null));
+
+    $hasInlineUpload = (!empty($_FILES['file']) && (int) ($_FILES['file']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE)
+        || (!empty($_FILES['image']) && (int) ($_FILES['image']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE)
+        || (isset($input['image_data_url']) && is_string($input['image_data_url']) && trim($input['image_data_url']) !== '')
+        || (isset($input['data_url']) && is_string($input['data_url']) && trim($input['data_url']) !== '');
+    $autoGenerateImage = filter_var($input['auto_generate_image'] ?? false, FILTER_VALIDATE_BOOL);
+
+    if (!$hasInlineUpload && !$autoGenerateImage && (array_key_exists('image_path', $input) || array_key_exists('image_webp', $input) || array_key_exists('image_url', $input))) {
+        $img = sanitizeWebpImagePath($input['image_path'] ?? ($input['image_webp'] ?? ($input['image_url'] ?? null)));
         if ($img === false) {
-            $fieldErrors['image_webp'] = trMsg(
+            $fieldErrors['image_path'] = trMsg(
                 $lang,
                 'مسیر تصویر باید یک فایل WebP معتبر باشد.',
                 'Görsel yolu geçerli bir WebP dosyası olmalıdır.',
-                'image_webp must be a safe relative or HTTPS .webp path.'
+                'image_path must be a safe relative or HTTPS .webp path.'
             );
         } elseif ($img === null) {
-            $updates['image_webp'] = [null, PDO::PARAM_NULL];
+            $updates['image_path'] = [null, PDO::PARAM_NULL];
         } else {
-            $updates['image_webp'] = [$img, PDO::PARAM_STR];
+            $updates['image_path'] = [$img, PDO::PARAM_STR];
         }
     }
+
     if (array_key_exists('svg_diagram_type', $input)) {
         $diagram = strtolower(normalizeTextInput($input['svg_diagram_type'], 32));
         if (in_array($diagram, RENOARMAN_ALLOWED_DIAGRAMS, true)) {
@@ -220,6 +250,14 @@ try {
         $prio = parseNonNegativeInt($input['featured_priority'], 65000);
         if ($prio !== null) {
             $updates['featured_priority'] = [$prio, PDO::PARAM_INT];
+        }
+    }
+    if (array_key_exists('is_featured', $input)) {
+        $isFeat = filter_var($input['is_featured'], FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE);
+        if ($isFeat === null) {
+            $fieldErrors['is_featured'] = trMsg($lang, 'وضعیت ویژه بودن نامعتبر است.', 'Öne çıkarma durumu geçersiz.', 'is_featured must be a boolean.');
+        } else {
+            $updates['is_featured'] = [$isFeat ? 1 : 0, PDO::PARAM_INT];
         }
     }
     if (array_key_exists('is_active', $input)) {
@@ -250,21 +288,7 @@ try {
         ], 422);
     }
 
-    if (empty($updates)) {
-        $pdo->rollBack();
-        sendJson([
-            'ok' => false,
-            'success' => false,
-            'error' => trMsg(
-                $lang,
-                'حداقل یک فیلد معتبر برای ویرایش ارسال کنید.',
-                'Güncelleme için en az bir geçerli alan gönderiniz.',
-                'Provide at least one valid field to update.'
-            ),
-        ], 400);
-    }
-
-    // Check duplicate OEM conflict against other parts
+    // Check duplicate OEM conflict BEFORE writing any new media file to disk
     if (isset($updates['oem_code']) && $updates['oem_code'][0] !== (string) $existing['oem_code']) {
         $dupStmt = $pdo->prepare('SELECT id FROM parts WHERE oem_code = :oem_code AND id <> :self_id LIMIT 1');
         $dupStmt->bindValue(':oem_code', (string) $updates['oem_code'][0], PDO::PARAM_STR);
@@ -293,7 +317,54 @@ try {
         }
     }
 
-    // Build strictly allowlisted SET clause using static column keys from $updates
+    // Handle inline JPEG/PNG/WebP upload conversion or auto dark-studio WebP generation
+    if ($hasInlineUpload || $autoGenerateImage) {
+        $genTitle = isset($updates['name_en']) ? (string) $updates['name_en'][0] : (string) $existing['name_en'];
+        $genCat = isset($updates['category']) ? (string) $updates['category'][0] : (string) $existing['category'];
+        $genOem = isset($updates['oem_code']) ? (string) $updates['oem_code'][0] : (string) $existing['oem_code'];
+        $mediaRes = resolveAdminItemWebpAsset(
+            'part',
+            $input,
+            !empty($existing['image_path']) ? (string) $existing['image_path'] : null,
+            (string) $existing['slug'],
+            $genTitle,
+            $genCat . ' ' . $genOem,
+            false
+        );
+        if (!$mediaRes['ok']) {
+            $pdo->rollBack();
+            sendJson([
+                'ok' => false,
+                'success' => false,
+                'fieldErrors' => ['image_path' => (string) ($mediaRes['error'] ?? 'Image processing failed.')],
+                'error' => trMsg(
+                    $lang,
+                    'پردازش تصویر قطعه ناموفق بود.',
+                    'Parça görseli işlenemedi.',
+                    (string) ($mediaRes['error'] ?? 'Failed to process part WebP image.')
+                ),
+            ], 422);
+        }
+        if ($mediaRes['image_path'] !== null) {
+            $updates['image_path'] = [$mediaRes['image_path'], PDO::PARAM_STR];
+        }
+        $newlyCreatedWebpPath = $mediaRes['newly_created_file'];
+    }
+
+    if (empty($updates)) {
+        $pdo->rollBack();
+        sendJson([
+            'ok' => false,
+            'success' => false,
+            'error' => trMsg(
+                $lang,
+                'حداقل یک فیلد معتبر برای ویرایش ارسال کنید.',
+                'Güncelleme için en az bir geçerli alan gönderiniz.',
+                'Provide at least one valid field to update.'
+            ),
+        ], 400);
+    }
+
     $setClauses = [];
     foreach (array_keys($updates) as $col) {
         $setClauses[] = "{$col} = :upd_{$col}";
@@ -308,11 +379,11 @@ try {
     $updateStmt->execute();
 
     $reloadStmt = $pdo->prepare(
-        'SELECT id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
-                name_fa, name_tr, name_en, desc_fa, desc_tr, desc_en,
+        'SELECT id, vehicle_id, category_id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
+                name_fa, name_tr, name_en, description_fa, description_tr, description_en,
                 origin_fa, origin_tr, origin_en, specs_json,
-                price, price_toman, is_call_for_price, stock, featured_priority, image_webp,
-                svg_diagram_type, is_active, created_at, updated_at
+                price, price_toman, is_call_for_price, stock_qty, featured_priority, image_path,
+                svg_diagram_type, is_featured, is_active, created_at, updated_at
          FROM parts
          WHERE id = :id
          LIMIT 1'
@@ -321,7 +392,28 @@ try {
     $reloadStmt->execute();
     $updatedRow = $reloadStmt->fetch();
 
+    if ($updatedRow && (isset($updates['price']) || isset($updates['price_toman']))) {
+        $oldP = (float) ($existing['price'] ?? 0);
+        $newP = (float) ($updatedRow['price'] ?? $oldP);
+        $oldPt = isset($existing['price_toman']) && $existing['price_toman'] !== null ? (int) $existing['price_toman'] : null;
+        $newPt = isset($updatedRow['price_toman']) && $updatedRow['price_toman'] !== null ? (int) $updatedRow['price_toman'] : null;
+        if ($oldP !== $newP || $oldPt !== $newPt) {
+            recordPartPriceHistory(
+                $pdo,
+                $partId,
+                $oldP,
+                $newP,
+                $oldPt,
+                $newPt,
+                (string) ($admin['email'] ?? 'admin@renoarman.com'),
+                'admin_part_update'
+            );
+        }
+    }
+
     $pdo->commit();
+    // Transaction succeeded — retain newly created WebP file.
+    $newlyCreatedWebpPath = null;
 
     recordAdminLog(
         $pdo,
@@ -347,15 +439,18 @@ try {
     if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
+    if ($newlyCreatedWebpPath !== null) {
+        cleanupManagedWebpFile($newlyCreatedWebpPath);
+    }
     if ($e->getCode() === '23000') {
         sendJson([
             'ok' => false,
             'success' => false,
             'error' => trMsg(
                 $lang,
-                'کد فنی (OEM) تکراری است.',
-                'OEM parça kodu başka bir ürünle çakışıyor.',
-                'Duplicate OEM code conflict.'
+                'کد فنی (OEM) تکراری است یا کلید خارجی نامعتبر است.',
+                'OEM parça kodu çakışıyor veya ilişkili kayıt geçersiz.',
+                'Duplicate OEM code or foreign key constraint conflict.'
             ),
         ], 409);
     }
@@ -373,6 +468,9 @@ try {
 } catch (Throwable $e) {
     if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
+    }
+    if ($newlyCreatedWebpPath !== null) {
+        cleanupManagedWebpFile($newlyCreatedWebpPath);
     }
     error_log('[RENOARMAN api/admin/parts/update.php] ' . $e->getMessage());
     sendJson([

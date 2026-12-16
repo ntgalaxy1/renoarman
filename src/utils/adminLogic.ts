@@ -6,16 +6,158 @@ import {
   PaymentRecord,
   SparePart,
   SvgDiagramType,
+  VehicleRecord,
 } from '../types/store';
 import { normalizeLocalizedDigits } from './storeLogic';
 
 export const DEFAULT_TOMAN_RATE = 65000;
+
+export const DEFAULT_VEHICLES: VehicleRecord[] = [
+  {
+    id: 1,
+    slug: 'l90',
+    name: { fa: 'لوازم یدکی رنو ال 90', tr: 'Renault L90 Yedek Parça', en: 'Renault L90 Spare Parts' },
+    shortName: { fa: 'رنو ال 90', tr: 'Renault L90', en: 'Renault L90' },
+    yearRange: '2007–2024',
+    engineSummary: 'K4M 1.6 16V · JH3 / DP2',
+    imagePath: '/assets/renault/car_renault_l90.webp',
+    sortOrder: 1,
+    isActive: true,
+  },
+  {
+    id: 2,
+    slug: 'sandero',
+    name: { fa: 'لوازم یدکی رنو ساندرو', tr: 'Renault Sandero Yedek Parça', en: 'Renault Sandero Spare Parts' },
+    shortName: { fa: 'رنو ساندرو', tr: 'Renault Sandero', en: 'Renault Sandero' },
+    yearRange: '2015–2025',
+    engineSummary: 'K4M 1.6 16V · H4M · DP2',
+    imagePath: '/assets/renault/car_renault_sandero.webp',
+    sortOrder: 2,
+    isActive: true,
+  },
+  {
+    id: 3,
+    slug: 'megane',
+    name: { fa: 'لوازم یدکی رنو مگان', tr: 'Renault Megane Yedek Parça', en: 'Renault Megane Spare Parts' },
+    shortName: { fa: 'رنو مگان', tr: 'Renault Megane', en: 'Renault Megane' },
+    yearRange: '2006–2025',
+    engineSummary: 'K4M 1.6 · F4R 2.0 16V',
+    imagePath: '/assets/renault/car_renault_megane.webp',
+    sortOrder: 3,
+    isActive: true,
+  },
+  {
+    id: 4,
+    slug: 'stepway',
+    name: { fa: 'لوازم یدکی رنو استپوی', tr: 'Renault Sandero Stepway Yedek Parça', en: 'Renault Stepway Spare Parts' },
+    shortName: { fa: 'رنو استپوی', tr: 'Renault Stepway', en: 'Renault Stepway' },
+    yearRange: '2016–2025',
+    engineSummary: 'K4M 1.6 16V · AL4 / JH3',
+    imagePath: '/assets/renault/car_renault_stepway.webp',
+    sortOrder: 4,
+    isActive: true,
+  },
+  {
+    id: 5,
+    slug: 'talisman',
+    name: { fa: 'لوازم یدکی رنو تالیسمان', tr: 'Renault Talisman Yedek Parça', en: 'Renault Talisman Spare Parts' },
+    shortName: { fa: 'رنو تالیسمان', tr: 'Renault Talisman', en: 'Renault Talisman' },
+    yearRange: '2016–2024',
+    engineSummary: 'M5Mt 1.6 TCe · 7DCT300',
+    imagePath: '/assets/renault/car_renault_talisman.webp',
+    sortOrder: 5,
+    isActive: true,
+  },
+  {
+    id: 6,
+    slug: 'duster',
+    name: { fa: 'لوازم یدکی رنو داستر', tr: 'Renault Duster Yedek Parça', en: 'Renault Duster Spare Parts' },
+    shortName: { fa: 'رنو داستر', tr: 'Renault Duster', en: 'Renault Duster' },
+    yearRange: '2012–2025',
+    engineSummary: 'F4R 2.0 4WD · K4M 1.6',
+    imagePath: '/assets/renault/car_renault_duster.webp',
+    sortOrder: 6,
+    isActive: true,
+  },
+  {
+    id: 7,
+    slug: 'koleos',
+    name: { fa: 'لوازم یدکی رنو کولئوس', tr: 'Renault Koleos Yedek Parça', en: 'Renault Koleos Spare Parts' },
+    shortName: { fa: 'رنو کولئوس', tr: 'Renault Koleos', en: 'Renault Koleos' },
+    yearRange: '2014–2025',
+    engineSummary: '2TR 2.5L 16V · X-Tronic',
+    imagePath: '/assets/renault/car_renault_koleos.webp',
+    sortOrder: 7,
+    isActive: true,
+  },
+  {
+    id: 8,
+    slug: 'symbol',
+    name: { fa: 'لوازم یدکی رنو سیمبل', tr: 'Renault Symbol Yedek Parça', en: 'Renault Symbol Spare Parts' },
+    shortName: { fa: 'رنو سیمبل', tr: 'Renault Symbol', en: 'Renault Symbol' },
+    yearRange: '2013–2024',
+    engineSummary: 'K4M 1.6 16V · 1.5 dCi',
+    imagePath: '/assets/renault/car_renault_symbol.webp',
+    sortOrder: 8,
+    isActive: true,
+  },
+  {
+    id: 9,
+    slug: 'fluence',
+    name: { fa: 'لوازم یدکی رنو فلوئنس', tr: 'Renault Fluence Yedek Parça', en: 'Renault Fluence Spare Parts' },
+    shortName: { fa: 'رنو فلوئنس', tr: 'Renault Fluence', en: 'Renault Fluence' },
+    yearRange: '2010–2022',
+    engineSummary: 'M4R 2.0 16V · CVT / MT',
+    imagePath: '/assets/renault/car_renault_fluence.webp',
+    sortOrder: 9,
+    isActive: true,
+  },
+  {
+    id: 10,
+    slug: 'safrane',
+    name: { fa: 'لوازم یدکی رنو سفران', tr: 'Renault Safrane Yedek Parça', en: 'Renault Safrane Spare Parts' },
+    shortName: { fa: 'رنو سفران', tr: 'Renault Safrane', en: 'Renault Safrane' },
+    yearRange: '2011–2020',
+    engineSummary: '2ZV 2.5L V6 · M4R 2.0',
+    imagePath: '/assets/renault/car_renault_safrane.webp',
+    sortOrder: 10,
+    isActive: true,
+  },
+  {
+    id: 11,
+    slug: 'scala',
+    name: { fa: 'لوازم یدکی رنو اسکالا', tr: 'Renault Scala Yedek Parça', en: 'Renault Scala Spare Parts' },
+    shortName: { fa: 'رنو اسکالا', tr: 'Renault Scala', en: 'Renault Scala' },
+    yearRange: '2013–2021',
+    engineSummary: 'M4R 2.0 · K4M 1.6 · CVT',
+    imagePath: '/assets/renault/car_renault_scala.webp',
+    sortOrder: 11,
+    isActive: true,
+  },
+  {
+    id: 12,
+    slug: 'captur',
+    name: { fa: 'لوازم یدکی رنو کپچر', tr: 'Renault Captur Yedek Parça', en: 'Renault Captur Spare Parts' },
+    shortName: { fa: 'رنو کپچر', tr: 'Renault Captur', en: 'Renault Captur' },
+    yearRange: '2015–2025',
+    engineSummary: 'H5Ft 1.2 TCe · EDC 6',
+    imagePath: '/assets/renault/car_renault_captur.webp',
+    sortOrder: 12,
+    isActive: true,
+  },
+];
 
 export const DEFAULT_CATEGORIES: CategoryRecord[] = [
   {
     id: 1,
     slug: 'filters',
     name: { fa: 'سیستم تهویه', tr: 'Klima ve Filtreler', en: 'HVAC & Filters' },
+    description: {
+      fa: 'فیلتر هوا، فیلتر کابین، فیلتر روغن و قطعات سیستم خنک‌کاری اصلی رنو',
+      tr: 'Orijinal Renault hava, polen, yağ filtreleri ve klima parçaları',
+      en: 'Genuine Renault air, cabin, oil filters and cooling/HVAC components',
+    },
+    imagePath: '/assets/renault/cat_cooling.webp',
     imageWebp: '/assets/renault/cat_cooling.webp',
     accentIcon: 'filters',
     sortOrder: 1,
@@ -25,6 +167,12 @@ export const DEFAULT_CATEGORIES: CategoryRecord[] = [
     id: 2,
     slug: 'transmission',
     name: { fa: 'گیربکس', tr: 'Şanzıman', en: 'Gearbox' },
+    description: {
+      fa: 'کیت کلاچ، قطعات گیربکس دستی، اتوماتیک DP2/AL4 و دوکلاچه EDC',
+      tr: 'Debriyaj setleri, manuel, otomatik ve EDC şanzıman bileşenleri',
+      en: 'Clutch kits, manual, automatic DP2/AL4 and EDC dual-clutch components',
+    },
+    imagePath: '/assets/renault/cat_gearbox.webp',
     imageWebp: '/assets/renault/cat_gearbox.webp',
     accentIcon: 'clutch',
     sortOrder: 2,
@@ -34,6 +182,12 @@ export const DEFAULT_CATEGORIES: CategoryRecord[] = [
     id: 3,
     slug: 'body',
     name: { fa: 'بدنه و کابین', tr: 'Kaporta ve Kabin', en: 'Body & Cabin' },
+    description: {
+      fa: 'چراغ، آینه جانبی، سپر، قطعات تزئینی و بدنه اصلی رنو',
+      tr: 'Orijinal Renault far, ayna, tampon ve kabin aksamları',
+      en: 'Genuine Renault lighting, mirrors, bumpers and exterior/cabin body panels',
+    },
+    imagePath: '/assets/renault/cat_body.webp',
     imageWebp: '/assets/renault/cat_body.webp',
     accentIcon: 'radiator',
     sortOrder: 3,
@@ -43,6 +197,12 @@ export const DEFAULT_CATEGORIES: CategoryRecord[] = [
     id: 4,
     slug: 'engine',
     name: { fa: 'موتوری', tr: 'Motor Parçaları', en: 'Engine Parts' },
+    description: {
+      fa: 'تسمه تایم، واترپمپ، واشر سرسیلندر و قطعات داخلی موتور رنو',
+      tr: 'Triger seti, devirdaim, silindir kapak contası ve motor parçaları',
+      en: 'Timing kits, water pumps, head gaskets and internal Renault engine parts',
+    },
+    imagePath: '/assets/renault/cat_engine.webp',
     imageWebp: '/assets/renault/cat_engine.webp',
     accentIcon: 'timing',
     sortOrder: 4,
@@ -52,6 +212,12 @@ export const DEFAULT_CATEGORIES: CategoryRecord[] = [
     id: 5,
     slug: 'ignition',
     name: { fa: 'برقی', tr: 'Elektrik ve Ateşleme', en: 'Electrical' },
+    description: {
+      fa: 'کویل، شمع، سنسور اکسیژن، دینام و قطعات الکترونیکی اصلی',
+      tr: 'Ateşleme bobini, buji, sensörler, alternatör ve elektrik aksamları',
+      en: 'Ignition coils, spark plugs, sensors, alternators and OEM electronics',
+    },
+    imagePath: '/assets/renault/cat_electrical.webp',
     imageWebp: '/assets/renault/cat_electrical.webp',
     accentIcon: 'ignition',
     sortOrder: 5,
@@ -61,6 +227,12 @@ export const DEFAULT_CATEGORIES: CategoryRecord[] = [
     id: 6,
     slug: 'suspension',
     name: { fa: 'جلوبندی', tr: 'Ön Takım', en: 'Suspension' },
+    description: {
+      fa: 'طبق، کمک‌فنر، سیبک، موج‌گیر و قطعات سیستم تعلیق و فرمان',
+      tr: 'Salıncak, amortisör, rotil ve ön takım süspansiyon parçaları',
+      en: 'Control arms, shock absorbers, ball joints and steering suspension parts',
+    },
+    imagePath: '/assets/renault/cat_suspension.webp',
     imageWebp: '/assets/renault/cat_suspension.webp',
     accentIcon: 'suspension',
     sortOrder: 6,
@@ -70,6 +242,12 @@ export const DEFAULT_CATEGORIES: CategoryRecord[] = [
     id: 7,
     slug: 'brakes',
     name: { fa: 'سیستم ترمز', tr: 'Fren Sistemi', en: 'Brake System' },
+    description: {
+      fa: 'دیسک ترمز، لنت جلو و عقب، بوستر و قطعات ایمنی ترمز رنو',
+      tr: 'Fren diski, ön/arka balata ve hidrolik fren güvenlik parçaları',
+      en: 'Ventilated brake discs, OEM brake pads, calipers and safety braking parts',
+    },
+    imagePath: '/assets/renault/cat_brakes.webp',
     imageWebp: '/assets/renault/cat_brakes.webp',
     accentIcon: 'brakes',
     sortOrder: 7,
@@ -147,8 +325,21 @@ export function sanitizeCategorySlug(raw: string): string {
     .trim()
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/^[-_]+|[-_]+$/g, '')
-    .slice(0, 62);
-  if (ascii === 'all' || !/^[a-z0-9][a-z0-9_-]{1,62}$/.test(ascii)) {
+    .slice(0, 100);
+  if (ascii === 'all' || !/^[a-z0-9][a-z0-9_-]{1,98}$/.test(ascii)) {
+    return '';
+  }
+  return ascii;
+}
+
+export function sanitizeVehicleSlug(raw: string): string {
+  const ascii = normalizeLocalizedDigits(raw)
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, 96);
+  if (ascii === 'all' || !/^[a-z0-9][a-z0-9_-]{1,96}$/.test(ascii)) {
     return '';
   }
   return ascii;

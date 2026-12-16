@@ -7,8 +7,8 @@ import {
   Language,
   RenaultModelId,
   SparePart,
+  VehicleRecord,
 } from '../../types/store';
-import { RENAULT_MODELS } from '../../data/renaultParts';
 import { applyBulkPricingRule } from '../../utils/adminLogic';
 import { formatPriceByLanguage } from '../../utils/storeLogic';
 
@@ -16,6 +16,7 @@ interface AdminBulkPricingModalProps {
   lang: Language;
   catalog: SparePart[];
   categories: CategoryRecord[];
+  vehicles: VehicleRecord[];
   onClose: () => void;
   onApplyBulkPricing: (
     rule: BulkPricingRule
@@ -28,6 +29,7 @@ export const AdminBulkPricingModal: React.FC<AdminBulkPricingModalProps> = ({
   lang,
   catalog,
   categories,
+  vehicles,
   onClose,
   onApplyBulkPricing,
   onToast,
@@ -137,9 +139,10 @@ export const AdminBulkPricingModal: React.FC<AdminBulkPricingModalProps> = ({
                 onChange={(e) => setModel(e.target.value as RenaultModelId)}
                 className="w-full rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2 text-white focus:border-[#F7C300] focus:outline-none"
               >
-                {RENAULT_MODELS.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name[lang]}
+                <option value="all">{lang === 'fa' ? 'همه مدل‌های رنو' : lang === 'tr' ? 'Tüm Renault Modelleri' : 'All Renault Models'}</option>
+                {vehicles.map((v) => (
+                  <option key={v.slug} value={v.slug}>
+                    {v.name[lang]}
                   </option>
                 ))}
               </select>

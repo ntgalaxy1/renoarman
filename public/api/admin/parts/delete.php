@@ -47,7 +47,7 @@ if ($partId === null) {
 
 try {
     $pdo = getDbConnection();
-    requireAdminUser($pdo, $lang);
+    $admin = requireAdminUser($pdo, $lang);
 
     $pdo->beginTransaction();
 
@@ -92,6 +92,15 @@ try {
         $deactivateStmt->execute();
         $pdo->commit();
 
+        recordAdminLog(
+            $pdo,
+            (string) ($admin['email'] ?? 'admin@renoarman.com'),
+            'part_deactivate',
+            'part',
+            (string) $partId,
+            sprintf('Deactivated part %s (referenced in %d order items)', (string) $part['oem_code'], $orderRefCount)
+        );
+
         sendJson([
             'ok' => true,
             'success' => true,
@@ -113,6 +122,15 @@ try {
     $deleteStmt->bindValue(':id', $partId, PDO::PARAM_INT);
     $deleteStmt->execute();
     $pdo->commit();
+
+    recordAdminLog(
+        $pdo,
+        (string) ($admin['email'] ?? 'admin@renoarman.com'),
+        'part_delete',
+        'part',
+        (string) $partId,
+        sprintf('Deleted part %s', (string) $part['oem_code'])
+    );
 
     sendJson([
         'ok' => true,

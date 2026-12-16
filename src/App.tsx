@@ -23,6 +23,7 @@ import {
   SupplierInquiryRecord,
   SupplierStatus,
   SvgDiagramType,
+  VehicleRecord,
 } from './types/store';
 import {
   HERO_IMAGE_URL,
@@ -49,8 +50,10 @@ import {
   apiService,
   getAdminAuthToken,
   readLocalCategories,
+  readLocalVehicles,
   readStoredCatalog,
   resetStoredCatalog,
+  resolveUploadedPreviewImage,
   setAuthToken,
 } from './services/apiService';
 import type { User as FirebaseUser } from 'firebase/auth';
@@ -141,8 +144,9 @@ export default function App() {
     }
   }, [lang, dir]);
 
-  // Persistent Live Catalog, Dynamic Categories & Admin State (shared between /admin CRUD and storefront)
+  // Persistent Live Catalog, Dynamic Vehicles, Categories & Admin State
   const [catalog, setCatalog] = useState<SparePart[]>(() => readStoredCatalog());
+  const [vehicles, setVehicles] = useState<VehicleRecord[]>(() => readLocalVehicles());
   const [categories, setCategories] = useState<CategoryRecord[]>(() => readLocalCategories());
 
   const [allOrders, setAllOrders] = useState<CustomerOrder[]>(() => apiService.listAllOrders());
@@ -204,13 +208,16 @@ export default function App() {
   const [needsAdminSetup, setNeedsAdminSetup] = useState<boolean>(false);
   const [adminEmail, setAdminEmail] = useState<string | null>(null);
 
-  // Sync live public categories for the customer storefront
+  // Sync live public categories & vehicles for the customer storefront
   useEffect(() => {
     let active = true;
-    apiService.listPublicCategories(lang).then((list) => {
-      if (active && list.length > 0) {
-        setCategories(list);
-      }
+    Promise.all([
+      apiService.listPublicCategories(lang),
+      apiService.listPublicVehicles(lang),
+    ]).then(([catList, vehList]) => {
+      if (!active) return;
+      if (catList.length > 0) setCategories(catList);
+      if (vehList.length > 0) setVehicles(vehList);
     });
     return () => {
       active = false;
@@ -235,9 +242,10 @@ export default function App() {
     ) => {
       setAdminLoading(true);
       try {
-        const [partsRes, catsRes, ordersRes, usersRes, paymentsRes, logsRes, suppliersRes] =
+        const [partsRes, vehsRes, catsRes, ordersRes, usersRes, paymentsRes, logsRes, suppliersRes] =
           await Promise.all([
             apiService.adminListParts({ page: 1, limit: 100, includeInactive: false }, lang),
+            apiService.adminListVehicles(lang),
             apiService.adminListCategories(lang),
             apiService.adminListOrders(
               { page: orderPage, limit: 20, status: orderStatus, q: ordersSearch },
@@ -260,6 +268,7 @@ export default function App() {
 
         if (
           partsRes.unauthorized ||
+          vehsRes.unauthorized ||
           catsRes.unauthorized ||
           ordersRes.unauthorized ||
           usersRes.unauthorized ||
@@ -273,6 +282,7 @@ export default function App() {
 
         setAdminAuthRequired(false);
         if (partsRes.ok) setCatalog(partsRes.items);
+        if (vehsRes.ok) setVehicles(vehsRes.vehicles);
         if (catsRes.ok) setCategories(catsRes.categories);
         if (ordersRes.ok) {
           setAllOrders(ordersRes.orders);
@@ -727,7 +737,9 @@ export default function App() {
     id?: number;
     slug: string;
     name: { fa: string; tr: string; en: string };
+    description?: { fa: string; tr: string; en: string };
     imageWebp?: string | null;
+    autoGenerateImage?: boolean;
     accentIcon: SvgDiagramType;
     sortOrder: number;
     isActive: boolean;
@@ -746,8 +758,11 @@ export default function App() {
     return res;
   };
 
-  const handleDeleteCategory = async (id: number) => {
-    const res = await apiService.adminDeleteCategory(id, lang);
+  const handleDeleteCategory = async (
+    id: number,
+    options?: { deactivateIfInUse?: boolean; reassignToCategoryId?: number }
+  ) => {
+    const res = await apiService.adminDeleteCategory(id, lang, options);
     if (res.unauthorized) {
       setAdminAuthRequired(true);
       return res;
@@ -761,8 +776,62 @@ export default function App() {
     return res;
   };
 
-  const handleUploadWebp = async (file: File, kind: 'part' | 'category') => {
+  const handleSaveVehicle = async (vehicle: {
+    id?: number;
+    slug: string;
+    name: { fa: string; tr: string; en: string };
+    shortName?: { fa: string; tr: string; en: string };
+    yearRange: string;
+    engineSummary?: string;
+    imagePath?: string | null;
+    autoGenerateImage?: boolean;
+    sortOrder: number;
+    isActive: boolean;
+  }) => {
+    const res = await apiService.adminSaveVehicle(vehicle, lang);
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+      return res;
+    }
+    if (res.ok) {
+      if (res.vehicles) {
+        setVehicles(res.vehicles);
+      }
+      await refreshAdminData();
+    }
+    return res;
+  };
+
+  const handleDeleteVehicle = async (id: number) => {
+    const res = await apiService.adminDeleteVehicle(id, lang);
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+      return res;
+    }
+    if (res.ok) {
+      if (res.vehicles) {
+        setVehicles(res.vehicles);
+      }
+      await refreshAdminData();
+    }
+    return res;
+  };
+
+  const handleUploadWebp = async (file: File, kind: 'vehicle' | 'part' | 'category') => {
     const res = await apiService.adminUploadWebp(file, kind, lang);
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+    }
+    return res;
+  };
+
+  const handleGenerateStudioVisual = async (input: {
+    kind: 'vehicle' | 'category' | 'part';
+    slug: string;
+    label: string;
+    subtitle?: string;
+  }) => {
+    const res = await apiService.adminGenerateStudioVisual(input, lang);
     if (res.unauthorized) {
       setAdminAuthRequired(true);
     }
@@ -862,10 +931,13 @@ export default function App() {
 
   const cartTotals = useMemo(() => calculateCartTotals(cart, catalog), [cart, catalog]);
 
-  // Strict 12 Renault Vehicle Models (excluding 'all')
-  const twelveVehicleModels = useMemo(
-    () => RENAULT_MODELS.filter((m) => m.id !== 'all'),
-    []
+  // Active dynamic Renault vehicle models synced with /admin Vehicles CRUD
+  const activeVehicleModels = useMemo(
+    () =>
+      vehicles
+        .filter((v) => v.isActive)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id),
+    [vehicles]
   );
 
   // Storefront Handlers
@@ -987,10 +1059,24 @@ export default function App() {
     }
   };
 
-  const activeModelObj = useMemo(
-    () => RENAULT_MODELS.find((m) => m.id === selectedModel) || RENAULT_MODELS[0],
-    [selectedModel]
-  );
+  const activeModelObj = useMemo(() => {
+    if (selectedModel === 'all') return RENAULT_MODELS[0];
+    const dynamicMatch = vehicles.find((v) => v.slug === selectedModel);
+    if (dynamicMatch) {
+      return {
+        id: dynamicMatch.slug as RenaultModelId,
+        name: dynamicMatch.name,
+        shortName: dynamicMatch.shortName || dynamicMatch.name,
+        years: dynamicMatch.yearRange,
+        imageUrl:
+          resolveUploadedPreviewImage(dynamicMatch.imagePath) ||
+          dynamicMatch.imagePath ||
+          '/assets/renault/car_renault_megane.webp',
+        engineSummary: dynamicMatch.engineSummary || '',
+      };
+    }
+    return RENAULT_MODELS.find((m) => m.id === selectedModel) || RENAULT_MODELS[0];
+  }, [selectedModel, vehicles]);
 
   const handleSelectVehicleModel = (modelId: RenaultModelId) => {
     setSelectedModel((prev) => (prev === modelId ? 'all' : modelId));
@@ -1020,6 +1106,7 @@ export default function App() {
           lang={lang}
           onSelectLang={setLang}
           catalog={catalog}
+          vehicles={vehicles}
           categories={categories}
           orders={allOrders}
           ordersPagination={ordersPagination}
@@ -1059,7 +1146,10 @@ export default function App() {
           onResetCatalog={handleResetCatalog}
           onSaveCategory={handleSaveCategory}
           onDeleteCategory={handleDeleteCategory}
+          onSaveVehicle={handleSaveVehicle}
+          onDeleteVehicle={handleDeleteVehicle}
           onUploadWebp={handleUploadWebp}
+          onGenerateStudioVisual={handleGenerateStudioVisual}
           onUpdateOrderStatus={handleUpdateOrderStatus}
           onFilterOrders={handleFilterAdminOrders}
           onSearchOrders={(q) => {
@@ -1319,18 +1409,18 @@ export default function App() {
                     <span className="inline-block w-2 h-5 rounded-full bg-[#F7C300] shrink-0" />
                     <span>
                       {lang === 'fa'
-                        ? 'انتخاب مدل خودرو (۱۲ مدل رنو)'
+                        ? `انتخاب مدل خودرو (${activeVehicleModels.length} مدل رنو)`
                         : lang === 'tr'
-                        ? 'Renault Modelinizi Seçin (12 Model)'
-                        : 'Select Your Renault Vehicle (12 Models)'}
+                        ? `Renault Modelinizi Seçin (${activeVehicleModels.length} Model)`
+                        : `Select Your Renault Vehicle (${activeVehicleModels.length} Models)`}
                     </span>
                   </h2>
                   <p className="text-[11px] sm:text-xs text-[#B8B8B8]">
                     {lang === 'fa'
-                      ? 'با انتخاب هر یک از ۱۲ مدل خودروی زیر، قطعات یدکی اصلی همان خودرو فیلتر می‌شود.'
+                      ? 'با انتخاب هر یک از مدل‌های خودروی زیر، قطعات یدکی اصلی همان خودرو فیلتر می‌شود.'
                       : lang === 'tr'
-                      ? 'Aşağıdaki 12 Renault modelinden birini seçerek uyumlu orijinal parçaları filtreleyin.'
-                      : 'Click any of the 12 Renault models below to filter compatible genuine spare parts.'}
+                      ? 'Aşağıdaki Renault modellerinden birini seçerek uyumlu orijinal parçaları filtreleyin.'
+                      : 'Click any Renault vehicle model below to filter compatible genuine spare parts.'}
                   </p>
                 </div>
 
@@ -1351,13 +1441,16 @@ export default function App() {
                 aria-label={t.filterModelLabel}
                 className="mt-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5 sm:gap-3.5 min-w-0"
               >
-                {twelveVehicleModels.map((model) => {
-                  const isSelected = selectedModel === model.id;
+                {activeVehicleModels.map((model) => {
+                  const isSelected = selectedModel === model.slug;
+                  const resolvedVehicleImg =
+                    resolveUploadedPreviewImage(model.imagePath) ||
+                    '/assets/renault/car_renault_megane.webp';
                   return (
                     <button
-                      key={model.id}
+                      key={model.slug}
                       type="button"
-                      onClick={() => handleSelectVehicleModel(model.id)}
+                      onClick={() => handleSelectVehicleModel(model.slug)}
                       aria-pressed={isSelected}
                       className={`group relative rounded-2xl p-2 sm:p-2.5 flex flex-col justify-between text-center cursor-pointer transition-all min-w-0 ${
                         isSelected ? 'cat-tile-3d-gold' : 'cat-tile-3d-dark'
@@ -1365,7 +1458,7 @@ export default function App() {
                     >
                       <div className="relative w-full aspect-[16/10] rounded-xl overflow-hidden bg-[#0D0D0D] border border-black/50">
                         <img
-                          src={model.imageUrl}
+                          src={resolvedVehicleImg}
                           alt={model.name[lang]}
                           width={480}
                           height={268}
@@ -1381,7 +1474,7 @@ export default function App() {
                               : 'bg-black/80 text-[#F7C300]'
                           }`}
                         >
-                          {model.years}
+                          {model.yearRange}
                         </span>
                       </div>
 

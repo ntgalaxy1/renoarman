@@ -29,6 +29,7 @@ import {
   SupplierInquiryRecord,
   SupplierStatus,
   SvgDiagramType,
+  VehicleRecord,
 } from '../types/store';
 import { RENAULT_SPARE_PARTS } from '../data/renaultParts';
 import {
@@ -54,10 +55,19 @@ import {
   applyBulkPricingRule,
   DEFAULT_CATEGORIES,
   DEFAULT_TOMAN_RATE,
+  DEFAULT_VEHICLES,
   sanitizeCategorySlug,
+  sanitizeVehicleSlug,
   validateAdminPasswordChange,
   validateTrackingCode,
 } from '../utils/adminLogic';
+import {
+  convertImageFileToWebpDataUrl,
+  generateDarkStudioWebpDataUrl,
+  MAX_ADMIN_UPLOAD_IMAGE_BYTES,
+  StudioVisualKind,
+  validateImageFileHeader,
+} from '../utils/studioVisualGenerator';
 import { catalogCache, invalidateCatalogCache } from '../utils/catalogCache';
 import { env } from '../config/env';
 
@@ -85,6 +95,7 @@ const FALLBACK_STORAGE_KEYS = {
   CATALOG: 'renoarman_catalog_v1',
   SUPPLIERS: 'renoparts_suppliers_v1',
   CATEGORIES: 'renoarman_categories_v1',
+  VEHICLES: 'renoarman_vehicles_v1',
   PAYMENTS: 'renoarman_payments_v1',
   LOGS: 'renoarman_admin_logs_v1',
 };
@@ -325,13 +336,72 @@ let memoryFallbackOrders: CustomerOrder[] | null = null;
 let memoryFallbackCatalog: SparePart[] | null = null;
 let memoryFallbackSuppliers: SupplierInquiryRecord[] | null = null;
 let memoryFallbackCategories: CategoryRecord[] | null = null;
+let memoryFallbackVehicles: VehicleRecord[] | null = null;
 let memoryFallbackPayments: PaymentRecord[] | null = null;
 let memoryFallbackLogs: AdminLogRecord[] | null = null;
 const memoryUserPasswordUpdatedAt = new Map<string, string>();
+const PREVIEW_UPLOADS_STORAGE_KEY = 'renoarman_preview_uploads_v1';
+const MAX_STORED_PREVIEW_UPLOADS = 24;
 const memoryPreviewUploads = new Map<string, string>();
+let previewUploadsHydrated = false;
+
+function hydratePreviewUploadsFromStorage(): void {
+  if (previewUploadsHydrated) return;
+  previewUploadsHydrated = true;
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const raw = window.localStorage.getItem(PREVIEW_UPLOADS_STORAGE_KEY);
+    if (!raw) return;
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof k === 'string' && typeof v === 'string' && v.startsWith('data:image/')) {
+          memoryPreviewUploads.set(k, v);
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function persistPreviewUploadsToStorage(): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const entries = Array.from(memoryPreviewUploads.entries()).slice(-MAX_STORED_PREVIEW_UPLOADS);
+    const payload = Object.fromEntries(entries);
+    window.localStorage.setItem(PREVIEW_UPLOADS_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Quota exceeded: trim to newest 8 entries and retry once
+    try {
+      const trimmed = Array.from(memoryPreviewUploads.entries()).slice(-8);
+      window.localStorage.setItem(
+        PREVIEW_UPLOADS_STORAGE_KEY,
+        JSON.stringify(Object.fromEntries(trimmed))
+      );
+    } catch {
+      // ignore if storage is unavailable
+    }
+  }
+}
+
+export function registerUploadedPreviewImage(publicPath: string, previewUrl: string): void {
+  if (!publicPath || !previewUrl) return;
+  hydratePreviewUploadsFromStorage();
+  // Delete and re-insert to preserve recency order
+  memoryPreviewUploads.delete(publicPath);
+  memoryPreviewUploads.set(publicPath, previewUrl);
+  while (memoryPreviewUploads.size > MAX_STORED_PREVIEW_UPLOADS) {
+    const oldestKey = memoryPreviewUploads.keys().next().value;
+    if (oldestKey === undefined) break;
+    memoryPreviewUploads.delete(oldestKey);
+  }
+  persistPreviewUploadsToStorage();
+}
 
 export function resolveUploadedPreviewImage(url?: string | null): string | undefined {
   if (!url) return undefined;
+  hydratePreviewUploadsFromStorage();
   return memoryPreviewUploads.get(url) || url;
 }
 
@@ -478,6 +548,33 @@ function writeLocalCategories(list: CategoryRecord[]): void {
   memoryFallbackCategories = [...list];
   try {
     localStorage.setItem(FALLBACK_STORAGE_KEYS.CATEGORIES, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+export function readLocalVehicles(): VehicleRecord[] {
+  try {
+    const raw = localStorage.getItem(FALLBACK_STORAGE_KEYS.VEHICLES);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        memoryFallbackVehicles = parsed;
+        return parsed;
+      }
+    }
+  } catch {
+    // fallback
+  }
+  return memoryFallbackVehicles && memoryFallbackVehicles.length > 0
+    ? [...memoryFallbackVehicles]
+    : [...DEFAULT_VEHICLES];
+}
+
+function writeLocalVehicles(list: VehicleRecord[]): void {
+  memoryFallbackVehicles = [...list];
+  try {
+    localStorage.setItem(FALLBACK_STORAGE_KEYS.VEHICLES, JSON.stringify(list));
   } catch {
     // ignore
   }
@@ -769,6 +866,8 @@ export interface BackendLocalizedSpec {
 
 export interface BackendPartRow {
   db_id?: number;
+  vehicle_id?: number | null;
+  category_id?: number;
   id: string | number;
   slug?: string;
   oem_code?: string;
@@ -787,6 +886,9 @@ export interface BackendPartRow {
   name_en?: string;
   short_desc?: string | Partial<LocalizedText>;
   shortDesc?: string | Partial<LocalizedText>;
+  description_fa?: string;
+  description_tr?: string;
+  description_en?: string;
   desc_fa?: string;
   desc_tr?: string;
   desc_en?: string;
@@ -806,11 +908,13 @@ export interface BackendPartRow {
   stock_qty?: number;
   stock_count?: number;
   stockCount?: number;
+  image_path?: string | null;
   image_webp?: string | null;
   image_url?: string | null;
   imageUrl?: string | null;
   svg_diagram_type?: string;
   svgDiagramType?: string;
+  is_featured?: boolean | number;
   is_active?: boolean | number;
 }
 
@@ -927,7 +1031,11 @@ export function normalizeBackendPart(raw: BackendPartRow, activeLang: Language):
     : [];
   const compatibleModels = rawModels
     .map((m) => String(m).trim().toLowerCase() as Exclude<RenaultModelId, 'all'>)
-    .filter((m) => VALID_RENAULT_MODELS.has(m));
+    .filter(
+      (m) =>
+        VALID_RENAULT_MODELS.has(m) ||
+        (m !== 'all' && /^[a-z0-9][a-z0-9_-]{1,96}$/.test(m))
+    );
 
   const rawDiagram = String(raw.svg_diagram_type ?? raw.svgDiagramType ?? 'timing') as SvgDiagramType;
   const svgDiagramType: SvgDiagramType = VALID_SVG_DIAGRAMS.has(rawDiagram)
@@ -960,11 +1068,16 @@ export function normalizeBackendPart(raw: BackendPartRow, activeLang: Language):
       : raw.name;
 
   const descSource: string | Partial<LocalizedText> | undefined =
-    raw.desc_fa || raw.desc_tr || raw.desc_en
+    raw.description_fa ||
+    raw.description_tr ||
+    raw.description_en ||
+    raw.desc_fa ||
+    raw.desc_tr ||
+    raw.desc_en
       ? {
-          fa: raw.desc_fa ?? '',
-          tr: raw.desc_tr ?? '',
-          en: raw.desc_en ?? '',
+          fa: raw.description_fa ?? raw.desc_fa ?? '',
+          tr: raw.description_tr ?? raw.desc_tr ?? '',
+          en: raw.description_en ?? raw.desc_en ?? '',
         }
       : raw.short_desc ?? raw.shortDesc;
 
@@ -979,6 +1092,14 @@ export function normalizeBackendPart(raw: BackendPartRow, activeLang: Language):
 
   return {
     dbId: parsedDbId,
+    vehicleId:
+      raw.vehicle_id !== null && raw.vehicle_id !== undefined && Number(raw.vehicle_id) > 0
+        ? Number(raw.vehicle_id)
+        : null,
+    categoryId:
+      raw.category_id !== undefined && Number(raw.category_id) > 0
+        ? Number(raw.category_id)
+        : undefined,
     id: resolvedId,
     oemCode: String(raw.oem_code ?? raw.oemCode ?? ''),
     crossRefCodes: Array.isArray(raw.cross_ref_codes)
@@ -1011,8 +1132,9 @@ export function normalizeBackendPart(raw: BackendPartRow, activeLang: Language):
         : undefined,
     callForPrice: Boolean(raw.is_call_for_price ?? raw.call_for_price ?? raw.callForPrice ?? false),
     stockCount: Math.max(0, Math.floor(Number(rawStock) || 0)),
-    imageUrl: sanitizePartImageUrl(raw.image_webp ?? raw.image_url ?? raw.imageUrl),
+    imageUrl: sanitizePartImageUrl(raw.image_path ?? raw.image_webp ?? raw.image_url ?? raw.imageUrl),
     svgDiagramType,
+    isFeatured: Boolean(raw.is_featured ?? false),
     isActive: raw.is_active === undefined ? true : Boolean(raw.is_active),
   };
 }
@@ -1958,6 +2080,8 @@ export const apiService = {
       }>('/admin/parts/create.php', {
         method: 'POST',
         body: JSON.stringify({
+          vehicle_id: part.vehicleId ?? null,
+          category_id: part.categoryId ?? null,
           name_fa: part.name.fa.trim(),
           name_tr: part.name.tr.trim(),
           name_en: part.name.en.trim(),
@@ -1968,17 +2092,19 @@ export const apiService = {
           price_toman: part.priceToman ?? null,
           is_call_for_price: Boolean(part.callForPrice),
           stock_qty: Math.floor(part.stockCount),
-          desc_fa: part.shortDesc.fa.trim(),
-          desc_tr: part.shortDesc.tr.trim(),
-          desc_en: part.shortDesc.en.trim(),
+          description_fa: part.shortDesc.fa.trim(),
+          description_tr: part.shortDesc.tr.trim(),
+          description_en: part.shortDesc.en.trim(),
           origin_fa: part.origin.fa.trim(),
           origin_tr: part.origin.tr.trim(),
           origin_en: part.origin.en.trim(),
           cross_ref_codes: part.crossRefCodes,
           engine_codes: part.engineCodes,
           specs: part.specs,
-          image_webp: part.imageUrl?.trim() || null,
+          image_path: part.imageUrl?.trim() || null,
+          auto_generate_image: !part.imageUrl?.trim(),
           svg_diagram_type: part.svgDiagramType,
+          is_featured: Boolean(part.isFeatured),
           is_active: part.isActive ?? true,
           lang,
         }),
@@ -2025,15 +2151,32 @@ export const apiService = {
     }
 
     const maxDbId = existing.reduce((max, p, idx) => Math.max(max, p.dbId ?? idx + 1), 0);
+    const resolvedSlug = part.id || `ren-${cleanOem.toLowerCase().replace(/[^a-z0-9]/g, '') || Date.now()}`;
+    let resolvedImageUrl = part.imageUrl?.trim() || '';
+    if (!resolvedImageUrl) {
+      const studio = generateDarkStudioWebpDataUrl('part', resolvedSlug, part.name.en || part.name.fa, `OEM ${cleanOem}`);
+      registerUploadedPreviewImage(studio.publicPath, studio.previewDataUrl);
+      resolvedImageUrl = studio.publicPath;
+    }
+
+    const vehiclesList = readLocalVehicles();
+    const matchedVehicle = vehiclesList.find((v) => part.compatibleModels.includes(v.slug));
+    const catsList = readLocalCategories();
+    const matchedCategory = catsList.find((c) => c.slug === part.category);
+
     const createdPart: SparePart = {
       ...part,
       dbId: maxDbId + 1,
-      id: part.id || `ren-${cleanOem.toLowerCase().replace(/[^a-z0-9]/g, '') || Date.now()}`,
+      vehicleId: part.vehicleId ?? matchedVehicle?.id ?? null,
+      categoryId: part.categoryId ?? matchedCategory?.id,
+      id: resolvedSlug,
       oemCode: cleanOem,
+      imageUrl: resolvedImageUrl,
       isActive: true,
     };
     const nextCatalog = upsertSparePart(existing, createdPart);
     writeStoredCatalog(nextCatalog);
+    appendLocalAdminLog('part_create', 'part', cleanOem, `Created part ${cleanOem} (${part.name.en})`);
     return {
       ok: true,
       part: createdPart,
@@ -2112,6 +2255,8 @@ export const apiService = {
         method: 'PUT',
         body: JSON.stringify({
           id: numericId,
+          vehicle_id: part.vehicleId ?? null,
+          category_id: part.categoryId ?? null,
           name_fa: part.name.fa.trim(),
           name_tr: part.name.tr.trim(),
           name_en: part.name.en.trim(),
@@ -2122,17 +2267,18 @@ export const apiService = {
           price_toman: part.priceToman ?? null,
           is_call_for_price: Boolean(part.callForPrice),
           stock_qty: Math.floor(part.stockCount),
-          desc_fa: part.shortDesc.fa.trim(),
-          desc_tr: part.shortDesc.tr.trim(),
-          desc_en: part.shortDesc.en.trim(),
+          description_fa: part.shortDesc.fa.trim(),
+          description_tr: part.shortDesc.tr.trim(),
+          description_en: part.shortDesc.en.trim(),
           origin_fa: part.origin.fa.trim(),
           origin_tr: part.origin.tr.trim(),
           origin_en: part.origin.en.trim(),
           cross_ref_codes: part.crossRefCodes,
           engine_codes: part.engineCodes,
           specs: part.specs,
-          image_webp: part.imageUrl?.trim() || null,
+          image_path: part.imageUrl?.trim() || null,
           svg_diagram_type: part.svgDiagramType,
+          is_featured: Boolean(part.isFeatured),
           is_active: part.isActive ?? true,
           lang,
         }),
@@ -3051,6 +3197,316 @@ export const apiService = {
     };
   },
 
+  async listPublicVehicles(lang: Language = 'fa'): Promise<VehicleRecord[]> {
+    if (API_CONFIG.USE_LIVE_API) {
+      try {
+        const res = await requestJson<{
+          ok?: boolean;
+          success?: boolean;
+          vehicles?: Array<Record<string, unknown>>;
+        }>(`/vehicles/list.php?lang=${lang}`, { method: 'GET' });
+        if ((res.ok || res.success) && Array.isArray(res.vehicles) && res.vehicles.length > 0) {
+          return res.vehicles.map((v) => {
+            const nameObj = (v.name || {}) as Partial<LocalizedText>;
+            const shortObj = (v.short_name || {}) as Partial<LocalizedText>;
+            return {
+              id: Number(v.id ?? 0),
+              slug: String(v.slug ?? ''),
+              name: {
+                fa: String(v.name_fa ?? nameObj.fa ?? ''),
+                tr: String(v.name_tr ?? nameObj.tr ?? ''),
+                en: String(v.name_en ?? nameObj.en ?? ''),
+              },
+              shortName: {
+                fa: String(v.short_name_fa ?? shortObj.fa ?? v.name_fa ?? ''),
+                tr: String(v.short_name_tr ?? shortObj.tr ?? v.name_tr ?? ''),
+                en: String(v.short_name_en ?? shortObj.en ?? v.name_en ?? ''),
+              },
+              yearRange: String(v.year_range ?? '2010–2026'),
+              engineSummary: String(v.engine_summary ?? ''),
+              imagePath: v.image_path ? String(v.image_path) : null,
+              sortOrder: Number(v.sort_order ?? 10),
+              isActive: v.is_active === undefined ? true : Boolean(v.is_active),
+            };
+          });
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    return readLocalVehicles()
+      .filter((v) => v.isActive)
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+  },
+
+  async adminListVehicles(lang: Language = 'fa'): Promise<{
+    ok: boolean;
+    vehicles: VehicleRecord[];
+    error?: string;
+    unauthorized?: boolean;
+  }> {
+    if (API_CONFIG.USE_LIVE_API) {
+      try {
+        const { status, data } = await requestAdminJson<{
+          ok?: boolean;
+          success?: boolean;
+          vehicles?: Array<Record<string, unknown>>;
+          error?: string;
+        }>(`/admin/vehicles/list.php?lang=${lang}`, { method: 'GET' });
+        if (status === 401 || status === 403) {
+          return { ok: false, vehicles: [], error: data.error, unauthorized: true };
+        }
+        if ((data.ok || data.success) && Array.isArray(data.vehicles)) {
+          return {
+            ok: true,
+            vehicles: data.vehicles.map((v) => {
+              const nameObj = (v.name || {}) as Partial<LocalizedText>;
+              const shortObj = (v.short_name || {}) as Partial<LocalizedText>;
+              return {
+                id: Number(v.id ?? 0),
+                slug: String(v.slug ?? ''),
+                name: {
+                  fa: String(v.name_fa ?? nameObj.fa ?? ''),
+                  tr: String(v.name_tr ?? nameObj.tr ?? ''),
+                  en: String(v.name_en ?? nameObj.en ?? ''),
+                },
+                shortName: {
+                  fa: String(v.short_name_fa ?? shortObj.fa ?? v.name_fa ?? ''),
+                  tr: String(v.short_name_tr ?? shortObj.tr ?? v.name_tr ?? ''),
+                  en: String(v.short_name_en ?? shortObj.en ?? v.name_en ?? ''),
+                },
+                yearRange: String(v.year_range ?? '2010–2026'),
+                engineSummary: String(v.engine_summary ?? ''),
+                imagePath: v.image_path ? String(v.image_path) : null,
+                sortOrder: Number(v.sort_order ?? 10),
+                isActive: v.is_active === undefined ? true : Boolean(v.is_active),
+                partsCount: Number(v.parts_count ?? 0),
+                createdAt: String(v.created_at ?? ''),
+                updatedAt: String(v.updated_at ?? ''),
+              };
+            }),
+          };
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    const parts = readStoredCatalog();
+    const list = readLocalVehicles()
+      .map((v) => ({
+        ...v,
+        partsCount: parts.filter((p) => p.vehicleId === v.id || p.compatibleModels.includes(v.slug)).length,
+      }))
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+    return { ok: true, vehicles: list };
+  },
+
+  async adminSaveVehicle(
+    vehicle: {
+      id?: number;
+      slug: string;
+      name: LocalizedText;
+      shortName?: LocalizedText;
+      yearRange: string;
+      engineSummary?: string;
+      imagePath?: string | null;
+      autoGenerateImage?: boolean;
+      sortOrder: number;
+      isActive: boolean;
+    },
+    lang: Language
+  ): Promise<{ ok: boolean; vehicle?: VehicleRecord; vehicles?: VehicleRecord[]; message?: string; error?: string; unauthorized?: boolean }> {
+    const cleanSlug = sanitizeVehicleSlug(vehicle.slug || vehicle.name.en);
+    if (!cleanSlug) {
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? 'شناسه انگلیسی (Slug) خودرو معتبر نیست.'
+            : lang === 'tr'
+            ? 'Geçerli bir araç slug değeri giriniz.'
+            : 'Provide a valid vehicle slug (lowercase letters, digits, hyphens).',
+      };
+    }
+
+    if (API_CONFIG.USE_LIVE_API) {
+      const { status, data } = await requestAdminJson<{
+        ok?: boolean;
+        success?: boolean;
+        vehicle?: Record<string, unknown>;
+        message?: string;
+        error?: string;
+      }>('/admin/vehicles/save.php', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: vehicle.id || 0,
+          slug: cleanSlug,
+          name_fa: vehicle.name.fa.trim(),
+          name_tr: vehicle.name.tr.trim() || vehicle.name.en.trim() || vehicle.name.fa.trim(),
+          name_en: vehicle.name.en.trim() || vehicle.name.fa.trim(),
+          short_name_fa: vehicle.shortName?.fa.trim() || vehicle.name.fa.trim(),
+          short_name_tr: vehicle.shortName?.tr.trim() || vehicle.name.tr.trim() || vehicle.name.en.trim(),
+          short_name_en: vehicle.shortName?.en.trim() || vehicle.name.en.trim(),
+          year_range: vehicle.yearRange.trim() || '2010–2026',
+          engine_summary: vehicle.engineSummary?.trim() || '',
+          image_path: vehicle.imagePath || null,
+          auto_generate_image: Boolean(vehicle.autoGenerateImage || !vehicle.imagePath),
+          sort_order: Math.max(0, Math.floor(vehicle.sortOrder || 10)),
+          is_active: vehicle.isActive,
+          lang,
+        }),
+      });
+      if (status === 401 || status === 403) {
+        return { ok: false, error: data.error, unauthorized: true };
+      }
+      const ok = data.ok === true || data.success === true;
+      if (ok && data.vehicle) {
+        const v = data.vehicle;
+        invalidateCatalogCache();
+        return {
+          ok: true,
+          vehicle: {
+            id: Number(v.id ?? 0),
+            slug: String(v.slug ?? cleanSlug),
+            name: {
+              fa: String(v.name_fa ?? vehicle.name.fa),
+              tr: String(v.name_tr ?? vehicle.name.tr),
+              en: String(v.name_en ?? vehicle.name.en),
+            },
+            shortName: {
+              fa: String(v.short_name_fa ?? vehicle.shortName?.fa ?? vehicle.name.fa),
+              tr: String(v.short_name_tr ?? vehicle.shortName?.tr ?? vehicle.name.tr),
+              en: String(v.short_name_en ?? vehicle.shortName?.en ?? vehicle.name.en),
+            },
+            yearRange: String(v.year_range ?? vehicle.yearRange),
+            engineSummary: String(v.engine_summary ?? vehicle.engineSummary ?? ''),
+            imagePath: v.image_path ? String(v.image_path) : null,
+            sortOrder: Number(v.sort_order ?? vehicle.sortOrder),
+            isActive: Boolean(v.is_active ?? true),
+          },
+          message: data.message,
+        };
+      }
+      return { ok: false, error: data.error };
+    }
+
+    const existing = readLocalVehicles();
+    const isEdit = Boolean(vehicle.id && vehicle.id > 0);
+    if (existing.some((v) => v.slug === cleanSlug && (!isEdit || v.id !== vehicle.id))) {
+      return {
+        ok: false,
+        error: lang === 'fa' ? 'مدل خودرو با این شناسه قبلاً ثبت شده است.' : 'Vehicle slug already exists.',
+      };
+    }
+
+    let resolvedImage = vehicle.imagePath?.trim() || '';
+    if (!resolvedImage || vehicle.autoGenerateImage) {
+      const studio = generateDarkStudioWebpDataUrl(
+        'vehicle',
+        cleanSlug,
+        vehicle.shortName?.en || vehicle.name.en || vehicle.name.fa,
+        vehicle.yearRange || 'RENAULT STUDIO'
+      );
+      registerUploadedPreviewImage(studio.publicPath, studio.previewDataUrl);
+      resolvedImage = studio.publicPath;
+    }
+
+    const nextId = isEdit ? Number(vehicle.id) : existing.reduce((m, v) => Math.max(m, v.id), 0) + 1;
+    const saved: VehicleRecord = {
+      id: nextId,
+      slug: cleanSlug,
+      name: {
+        fa: vehicle.name.fa.trim(),
+        tr: vehicle.name.tr.trim() || vehicle.name.en.trim() || vehicle.name.fa.trim(),
+        en: vehicle.name.en.trim() || vehicle.name.fa.trim(),
+      },
+      shortName: {
+        fa: vehicle.shortName?.fa.trim() || vehicle.name.fa.trim(),
+        tr: vehicle.shortName?.tr.trim() || vehicle.name.tr.trim() || vehicle.name.en.trim(),
+        en: vehicle.shortName?.en.trim() || vehicle.name.en.trim() || vehicle.name.fa.trim(),
+      },
+      yearRange: vehicle.yearRange.trim() || '2010–2026',
+      engineSummary: vehicle.engineSummary?.trim() || '',
+      imagePath: resolvedImage,
+      sortOrder: Math.max(0, Math.floor(vehicle.sortOrder || 10)),
+      isActive: vehicle.isActive,
+    };
+
+    const nextList = isEdit
+      ? existing.map((v) => (v.id === nextId ? saved : v))
+      : [...existing, saved];
+    nextList.sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+    writeLocalVehicles(nextList);
+    appendLocalAdminLog(
+      isEdit ? 'vehicle_update' : 'vehicle_create',
+      'vehicle',
+      cleanSlug,
+      `${isEdit ? 'Updated' : 'Created'} vehicle ${saved.name.en}`
+    );
+
+    return {
+      ok: true,
+      vehicle: saved,
+      vehicles: nextList,
+      message:
+        lang === 'fa'
+          ? 'مدل خودرو با موفقیت ذخیره شد و در فروشگاه اعمال گردید.'
+          : lang === 'tr'
+          ? 'Araç modeli kaydedildi ve mağazaya yansıtıldı.'
+          : 'Vehicle model saved and synced with storefront.',
+    };
+  },
+
+  async adminDeleteVehicle(
+    id: number,
+    lang: Language
+  ): Promise<{ ok: boolean; vehicles?: VehicleRecord[]; message?: string; error?: string; unauthorized?: boolean }> {
+    if (API_CONFIG.USE_LIVE_API) {
+      const { status, data } = await requestAdminJson<{
+        ok?: boolean;
+        success?: boolean;
+        message?: string;
+        error?: string;
+      }>('/admin/vehicles/delete.php', {
+        method: 'DELETE',
+        body: JSON.stringify({ id, lang }),
+      });
+      if (status === 401 || status === 403) {
+        return { ok: false, error: data.error, unauthorized: true };
+      }
+      const ok = data.ok === true || data.success === true;
+      if (ok) invalidateCatalogCache();
+      return { ok, message: data.message, error: data.error };
+    }
+
+    const existing = readLocalVehicles();
+    const target = existing.find((v) => v.id === id);
+    const nextList = existing.filter((v) => v.id !== id);
+    writeLocalVehicles(nextList);
+
+    if (target) {
+      const updatedParts = readStoredCatalog().map((p) => ({
+        ...p,
+        vehicleId: p.vehicleId === id ? null : p.vehicleId,
+        compatibleModels: p.compatibleModels.filter((m) => m !== target.slug),
+      }));
+      writeStoredCatalog(updatedParts);
+      appendLocalAdminLog('vehicle_delete', 'vehicle', target.slug, `Deleted vehicle ${target.name.en}`);
+    }
+
+    return {
+      ok: true,
+      vehicles: nextList,
+      message:
+        lang === 'fa'
+          ? 'مدل خودرو با موفقیت حذف شد.'
+          : lang === 'tr'
+          ? 'Araç modeli başarıyla silindi.'
+          : 'Vehicle deleted successfully.',
+    };
+  },
+
   async listPublicCategories(lang: Language = 'fa'): Promise<CategoryRecord[]> {
     if (API_CONFIG.USE_LIVE_API) {
       try {
@@ -3062,6 +3518,8 @@ export const apiService = {
         if ((res.ok || res.success) && Array.isArray(res.categories) && res.categories.length > 0) {
           return res.categories.map((c) => {
             const nameObj = (c.name || {}) as Partial<LocalizedText>;
+            const descObj = (c.description || {}) as Partial<LocalizedText>;
+            const img = c.image_path ? String(c.image_path) : c.image_webp ? String(c.image_webp) : null;
             return {
               id: Number(c.id ?? 0),
               slug: String(c.slug ?? ''),
@@ -3070,7 +3528,13 @@ export const apiService = {
                 tr: String(c.name_tr ?? nameObj.tr ?? ''),
                 en: String(c.name_en ?? nameObj.en ?? ''),
               },
-              imageWebp: c.image_webp ? String(c.image_webp) : null,
+              description: {
+                fa: String(c.description_fa ?? descObj.fa ?? ''),
+                tr: String(c.description_tr ?? descObj.tr ?? ''),
+                en: String(c.description_en ?? descObj.en ?? ''),
+              },
+              imagePath: img,
+              imageWebp: img,
               accentIcon: (String(c.accent_icon ?? 'timing') as SvgDiagramType) || 'timing',
               sortOrder: Number(c.sort_order ?? 10),
               isActive: c.is_active === undefined ? true : Boolean(c.is_active),
@@ -3108,6 +3572,8 @@ export const apiService = {
             ok: true,
             categories: data.categories.map((c) => {
               const nameObj = (c.name || {}) as Partial<LocalizedText>;
+              const descObj = (c.description || {}) as Partial<LocalizedText>;
+              const img = c.image_path ? String(c.image_path) : c.image_webp ? String(c.image_webp) : null;
               return {
                 id: Number(c.id ?? 0),
                 slug: String(c.slug ?? ''),
@@ -3116,7 +3582,13 @@ export const apiService = {
                   tr: String(c.name_tr ?? nameObj.tr ?? ''),
                   en: String(c.name_en ?? nameObj.en ?? ''),
                 },
-                imageWebp: c.image_webp ? String(c.image_webp) : null,
+                description: {
+                  fa: String(c.description_fa ?? descObj.fa ?? ''),
+                  tr: String(c.description_tr ?? descObj.tr ?? ''),
+                  en: String(c.description_en ?? descObj.en ?? ''),
+                },
+                imagePath: img,
+                imageWebp: img,
                 accentIcon: (String(c.accent_icon ?? 'timing') as SvgDiagramType) || 'timing',
                 sortOrder: Number(c.sort_order ?? 10),
                 isActive: c.is_active === undefined ? true : Boolean(c.is_active),
@@ -3136,7 +3608,7 @@ export const apiService = {
     const cats = readLocalCategories()
       .map((c) => ({
         ...c,
-        partsCount: parts.filter((p) => p.category === c.slug).length,
+        partsCount: parts.filter((p) => p.categoryId === c.id || p.category === c.slug).length,
       }))
       .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
     return { ok: true, categories: cats };
@@ -3147,7 +3619,9 @@ export const apiService = {
       id?: number;
       slug: string;
       name: LocalizedText;
+      description?: LocalizedText;
       imageWebp?: string | null;
+      autoGenerateImage?: boolean;
       accentIcon: SvgDiagramType;
       sortOrder: number;
       isActive: boolean;
@@ -3182,7 +3656,11 @@ export const apiService = {
           name_fa: category.name.fa.trim(),
           name_tr: category.name.tr.trim() || category.name.en.trim() || category.name.fa.trim(),
           name_en: category.name.en.trim() || category.name.fa.trim(),
-          image_webp: category.imageWebp || null,
+          description_fa: category.description?.fa.trim() || '',
+          description_tr: category.description?.tr.trim() || '',
+          description_en: category.description?.en.trim() || '',
+          image_path: category.imageWebp || null,
+          auto_generate_image: Boolean(category.autoGenerateImage || !category.imageWebp),
           accent_icon: category.accentIcon,
           sort_order: Math.max(0, Math.floor(category.sortOrder || 10)),
           is_active: category.isActive,
@@ -3195,6 +3673,7 @@ export const apiService = {
       const ok = data.ok === true || data.success === true;
       if (ok && data.category) {
         const c = data.category;
+        const img = c.image_path ? String(c.image_path) : c.image_webp ? String(c.image_webp) : null;
         return {
           ok: true,
           category: {
@@ -3205,7 +3684,13 @@ export const apiService = {
               tr: String(c.name_tr ?? category.name.tr),
               en: String(c.name_en ?? category.name.en),
             },
-            imageWebp: c.image_webp ? String(c.image_webp) : null,
+            description: {
+              fa: String(c.description_fa ?? category.description?.fa ?? ''),
+              tr: String(c.description_tr ?? category.description?.tr ?? ''),
+              en: String(c.description_en ?? category.description?.en ?? ''),
+            },
+            imagePath: img,
+            imageWebp: img,
             accentIcon: (String(c.accent_icon ?? category.accentIcon) as SvgDiagramType) || 'timing',
             sortOrder: Number(c.sort_order ?? category.sortOrder),
             isActive: Boolean(c.is_active ?? true),
@@ -3225,6 +3710,18 @@ export const apiService = {
       };
     }
 
+    let resolvedImage = category.imageWebp?.trim() || '';
+    if (!resolvedImage || category.autoGenerateImage) {
+      const studio = generateDarkStudioWebpDataUrl(
+        'category',
+        cleanSlug,
+        category.name.en || category.name.fa,
+        'RENAULT OEM CATEGORY'
+      );
+      registerUploadedPreviewImage(studio.publicPath, studio.previewDataUrl);
+      resolvedImage = studio.publicPath;
+    }
+
     const nextId = isEdit ? Number(category.id) : existing.reduce((m, c) => Math.max(m, c.id), 0) + 1;
     const saved: CategoryRecord = {
       id: nextId,
@@ -3234,7 +3731,13 @@ export const apiService = {
         tr: category.name.tr.trim() || category.name.en.trim() || category.name.fa.trim(),
         en: category.name.en.trim() || category.name.fa.trim(),
       },
-      imageWebp: category.imageWebp || null,
+      description: {
+        fa: category.description?.fa.trim() || '',
+        tr: category.description?.tr.trim() || '',
+        en: category.description?.en.trim() || '',
+      },
+      imagePath: resolvedImage,
+      imageWebp: resolvedImage,
       accentIcon: category.accentIcon,
       sortOrder: Math.max(0, Math.floor(category.sortOrder || 10)),
       isActive: category.isActive,
@@ -3262,7 +3765,8 @@ export const apiService = {
 
   async adminDeleteCategory(
     id: number,
-    lang: Language
+    lang: Language,
+    options: { deactivateIfInUse?: boolean; reassignToCategoryId?: number } = {}
   ): Promise<{ ok: boolean; categories?: CategoryRecord[]; message?: string; error?: string; unauthorized?: boolean }> {
     if (API_CONFIG.USE_LIVE_API) {
       const { status, data } = await requestAdminJson<{
@@ -3272,7 +3776,12 @@ export const apiService = {
         error?: string;
       }>('/admin/categories/delete.php', {
         method: 'DELETE',
-        body: JSON.stringify({ id, lang }),
+        body: JSON.stringify({
+          id,
+          deactivate_if_in_use: Boolean(options.deactivateIfInUse),
+          reassign_to_category_id: options.reassignToCategoryId || 0,
+          lang,
+        }),
       });
       if (status === 401 || status === 403) {
         return { ok: false, error: data.error, unauthorized: true };
@@ -3282,21 +3791,128 @@ export const apiService = {
 
     const existing = readLocalCategories();
     const target = existing.find((c) => c.id === id);
+    if (!target) {
+      return { ok: false, error: lang === 'fa' ? 'دسته‌بندی یافت نشد.' : 'Category not found.' };
+    }
+
+    const parts = readStoredCatalog();
+    const linkedParts = parts.filter((p) => p.categoryId === id || p.category === target.slug);
+
+    if (linkedParts.length > 0) {
+      if (options.reassignToCategoryId && options.reassignToCategoryId !== id) {
+        const dest = existing.find((c) => c.id === options.reassignToCategoryId);
+        if (!dest) {
+          return {
+            ok: false,
+            error:
+              lang === 'fa'
+                ? 'دسته‌بندی مقصد برای انتقال قطعات یافت نشد.'
+                : lang === 'tr'
+                ? 'Hedef kategori bulunamadı.'
+                : 'Reassignment target category not found.',
+          };
+        }
+        const reassignedParts = parts.map((p) =>
+          p.categoryId === id || p.category === target.slug
+            ? { ...p, categoryId: dest.id, category: dest.slug }
+            : p
+        );
+        writeStoredCatalog(reassignedParts);
+      } else if (options.deactivateIfInUse || !options.reassignToCategoryId) {
+        const nextList = existing.map((c) => (c.id === id ? { ...c, isActive: false } : c));
+        writeLocalCategories(nextList);
+        appendLocalAdminLog(
+          'category_deactivate',
+          'category',
+          target.slug,
+          `Deactivated category ${target.name.en} (${linkedParts.length} linked parts preserved)`
+        );
+        return {
+          ok: true,
+          categories: nextList,
+          message:
+            lang === 'fa'
+              ? `این دسته‌بندی دارای ${linkedParts.length} قطعه متصل است؛ بنابراین برای حفظ یکپارچگی غیرفعال شد.`
+              : lang === 'tr'
+              ? `Bu kategoriye bağlı ${linkedParts.length} parça bulunduğu için güvenli şekilde pasifleştirildi.`
+              : `Category has ${linkedParts.length} linked parts and was safely deactivated.`,
+        };
+      }
+    }
+
     const nextList = existing.filter((c) => c.id !== id);
     writeLocalCategories(nextList);
-    if (target) {
-      appendLocalAdminLog('category_delete', 'category', target.slug, `Deleted category ${target.name.en}`);
-    }
+    appendLocalAdminLog(
+      'category_delete',
+      'category',
+      target.slug,
+      options.reassignToCategoryId
+        ? `Reassigned ${linkedParts.length} parts & deleted category ${target.name.en}`
+        : `Deleted category ${target.name.en}`
+    );
     return {
       ok: true,
       categories: nextList,
       message:
         lang === 'fa'
-          ? 'دسته‌بندی با موفقیت حذف شد.'
+          ? options.reassignToCategoryId
+            ? 'قطعات منتقل و دسته‌بندی با موفقیت حذف شد.'
+            : 'دسته‌بندی با موفقیت حذف شد.'
           : lang === 'tr'
-          ? 'Kategori silindi.'
+          ? options.reassignToCategoryId
+            ? 'Parçalar taşındı ve kategori silindi.'
+            : 'Kategori silindi.'
+          : options.reassignToCategoryId
+          ? 'Linked parts reassigned and category deleted successfully.'
           : 'Category deleted successfully.',
     };
+  },
+
+  async adminGenerateStudioVisual(
+    input: { kind: StudioVisualKind; slug: string; label: string; subtitle?: string },
+    lang: Language
+  ): Promise<{ ok: boolean; url?: string; error?: string; unauthorized?: boolean }> {
+    if (API_CONFIG.USE_LIVE_API) {
+      try {
+        const { status, data } = await requestAdminJson<{
+          ok?: boolean;
+          success?: boolean;
+          url?: string;
+          image_path?: string;
+          image_webp?: string;
+          error?: string;
+        }>('/admin/media/auto-webp.php', {
+          method: 'POST',
+          body: JSON.stringify({
+            mode: 'generate',
+            kind: input.kind,
+            slug: input.slug,
+            label: input.label,
+            subtitle: input.subtitle || '',
+            lang,
+          }),
+        });
+        if (status === 401 || status === 403) {
+          return { ok: false, error: data.error, unauthorized: true };
+        }
+        const ok = data.ok === true || data.success === true;
+        return { ok, url: data.url || data.image_path || data.image_webp, error: data.error };
+      } catch {
+        return {
+          ok: false,
+          error: lang === 'fa' ? 'خطا در تولید خودکار تصویر استودیویی WebP.' : 'Failed to generate studio WebP visual.',
+        };
+      }
+    }
+
+    const generated = generateDarkStudioWebpDataUrl(
+      input.kind,
+      input.slug,
+      input.label,
+      input.subtitle || ''
+    );
+    registerUploadedPreviewImage(generated.publicPath, generated.previewDataUrl);
+    return { ok: true, url: generated.publicPath };
   },
 
   async adminBulkUpdatePricing(
@@ -3644,35 +4260,33 @@ export const apiService = {
 
   async adminUploadWebp(
     file: File,
-    kind: 'part' | 'category',
+    kind: 'vehicle' | 'part' | 'category',
     lang: Language
   ): Promise<{ ok: boolean; url?: string; error?: string; unauthorized?: boolean }> {
-    if (file.size > 2 * 1024 * 1024) {
+    if (file.size > MAX_ADMIN_UPLOAD_IMAGE_BYTES) {
       return {
         ok: false,
         error:
           lang === 'fa'
-            ? 'حجم تصویر WebP باید حداکثر ۲ مگابایت باشد.'
+            ? 'حجم تصویر باید حداکثر ۵ مگابایت باشد (به صورت خودکار به WebP سبک تبدیل می‌شود).'
             : lang === 'tr'
-            ? 'WebP görsel boyutu en fazla 2 MB olmalıdır.'
-            : 'WebP image must be 2 MB or smaller.',
+            ? 'Görsel boyutu en fazla 5 MB olmalıdır (otomatik olarak hafif WebP formatına dönüştürülür).'
+            : 'Image must be 5 MB or smaller (automatically converted to lightweight WebP).',
       };
     }
 
-    // Verify RIFF....WEBP header on client before uploading
+    // Verify strict magic bytes (JPEG, PNG, or WebP) before uploading or converting
     const headerBuf = await file.slice(0, 12).arrayBuffer();
-    const headerBytes = new Uint8Array(headerBuf);
-    const riff = String.fromCharCode(...headerBytes.slice(0, 4));
-    const webp = String.fromCharCode(...headerBytes.slice(8, 12));
-    if (riff !== 'RIFF' || webp !== 'WEBP') {
+    const detectedFormat = validateImageFileHeader(new Uint8Array(headerBuf));
+    if (!detectedFormat) {
       return {
         ok: false,
         error:
           lang === 'fa'
-            ? 'فقط فایل تصویر معتبر با فرمت WebP مجاز است.'
+            ? 'فقط فایل‌های تصویر معتبر JPEG، PNG یا WebP مجاز هستند.'
             : lang === 'tr'
-            ? 'Yalnızca geçerli WebP görselleri kabul edilir.'
-            : 'Only valid WebP image files are accepted.',
+            ? 'Yalnızca geçerli JPEG, PNG veya WebP görselleri kabul edilir.'
+            : 'Only valid JPEG, PNG, or WebP image files are accepted.',
       };
     }
 
@@ -3687,25 +4301,44 @@ export const apiService = {
       if (activeToken) headers['Authorization'] = `Bearer ${activeToken}`;
 
       try {
-        const res = await fetch(`${API_CONFIG.BASE_URL}/admin/uploads/webp.php`, {
+        const res = await fetch(`${API_CONFIG.BASE_URL}/admin/media/auto-webp.php`, {
           method: 'POST',
           headers,
           body: formData,
         });
-        const data = (await res.json()) as { ok?: boolean; success?: boolean; url?: string; image_webp?: string; error?: string };
+        const data = (await res.json()) as {
+          ok?: boolean;
+          success?: boolean;
+          url?: string;
+          image_path?: string;
+          image_webp?: string;
+          error?: string;
+        };
         if (res.status === 401 || res.status === 403) {
           return { ok: false, error: data.error, unauthorized: true };
         }
         const ok = data.ok === true || data.success === true;
-        return { ok, url: data.url || data.image_webp, error: data.error };
+        return { ok, url: data.url || data.image_path || data.image_webp, error: data.error };
       } catch {
-        return { ok: false, error: lang === 'fa' ? 'خطا در آپلود تصویر WebP.' : 'Failed to upload WebP image.' };
+        return {
+          ok: false,
+          error: lang === 'fa' ? 'خطا در آپلود و تبدیل تصویر به WebP.' : 'Failed to upload and convert image to WebP.',
+        };
       }
     }
 
-    const previewPath = `/assets/renault/uploads/${kind}_${Date.now()}.webp`;
-    const objectUrl = URL.createObjectURL(file);
-    memoryPreviewUploads.set(previewPath, objectUrl);
-    return { ok: true, url: previewPath };
+    const converted = await convertImageFileToWebpDataUrl(file, kind);
+    if (!converted.ok || !converted.publicPath || !converted.previewDataUrl) {
+      return {
+        ok: false,
+        error:
+          converted.error ||
+          (lang === 'fa'
+            ? 'خطا در تبدیل تصویر به WebP.'
+            : 'Failed to convert uploaded image to WebP.'),
+      };
+    }
+    registerUploadedPreviewImage(converted.publicPath, converted.previewDataUrl);
+    return { ok: true, url: converted.publicPath };
   },
 };

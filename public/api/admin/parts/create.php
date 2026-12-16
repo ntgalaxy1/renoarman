@@ -5,16 +5,18 @@ declare(strict_types=1);
  * RENOARMAN (رنوآرمان) — Admin Create Spare Part Endpoint
  * Route: POST /api/admin/parts/create.php
  *
- * Validates admin authorization, required trilingual part fields, OEM code,
- * canonical Renault model(s), category, non-negative price & integer stock_qty,
- * optional localized descriptions, and safe WebP image path; persists to MySQL
- * inside a PDO transaction and returns HTTP 201 with the created record.
+ * Validates admin authorization, resolves `category_id` & optional `vehicle_id` FKs,
+ * converts uploaded JPEG/PNG/WebP or automatically generates a matching dark-studio
+ * `.webp` visual under `/uploads/webp/parts/`, persists to MySQL inside a PDO
+ * transaction, and cleans up newly written `.webp` files if the DB insert fails.
  */
 
 require_once __DIR__ . '/../../db.php';
 require_once __DIR__ . '/helpers.php';
+require_once __DIR__ . '/../media/webp_storage.php';
 
-$input = readRequestPayload();
+$isMultipart = !empty($_FILES) || str_contains(strtolower((string) ($_SERVER['CONTENT_TYPE'] ?? '')), 'multipart/form-data');
+$input = $isMultipart ? $_POST : readRequestPayload();
 $lang = getActiveLang($input);
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
@@ -30,6 +32,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
         ),
     ], 405);
 }
+
+$newlyCreatedWebpPath = null;
 
 try {
     $pdo = getDbConnection();
@@ -49,7 +53,34 @@ try {
 
     $pdo->beginTransaction();
 
-    // Prevent duplicate OEM codes cleanly before insert
+    // Resolve strict FK to `categories`
+    $resolvedCategory = resolveCategoryFk($pdo, $data['category_id'], $data['category']);
+    if ($resolvedCategory === null) {
+        $pdo->rollBack();
+        sendJson([
+            'ok' => false,
+            'success' => false,
+            'fieldErrors' => [
+                'category' => trMsg(
+                    $lang,
+                    'دسته‌بندی انتخاب‌شده در جدول categories وجود ندارد.',
+                    'Seçilen kategori veritabanında bulunamadı.',
+                    'Selected category does not exist in categories table.'
+                ),
+            ],
+            'error' => trMsg(
+                $lang,
+                'دسته‌بندی انتخاب‌شده در پایگاه داده یافت نشد.',
+                'Seçilen kategori veritabanında bulunamadı.',
+                'Selected category does not exist.'
+            ),
+        ], 422);
+    }
+
+    // Resolve optional FK to `vehicles`
+    $resolvedVehicleId = resolveVehicleFk($pdo, $data['vehicle_id'], $data['models_list']);
+
+    // Prevent duplicate OEM codes cleanly before creating any media file or inserting
     $dupStmt = $pdo->prepare('SELECT id FROM parts WHERE oem_code = :oem_code LIMIT 1');
     $dupStmt->bindValue(':oem_code', $data['oem_code'], PDO::PARAM_STR);
     $dupStmt->execute();
@@ -84,32 +115,70 @@ try {
         $slug = substr($slug, 0, 52) . '-' . bin2hex(random_bytes(3));
     }
 
+    // Convert uploaded JPEG/PNG/WebP OR automatically generate dark-studio `.webp`
+    $mediaRes = resolveAdminItemWebpAsset(
+        'part',
+        $input,
+        $data['image_path'],
+        $slug,
+        (string) $data['name_en'],
+        (string) $resolvedCategory['slug'] . ' ' . (string) $data['oem_code'],
+        true
+    );
+    if (!$mediaRes['ok']) {
+        $pdo->rollBack();
+        sendJson([
+            'ok' => false,
+            'success' => false,
+            'fieldErrors' => [
+                'image_path' => (string) ($mediaRes['error'] ?? 'Invalid image upload.'),
+            ],
+            'error' => trMsg(
+                $lang,
+                'پردازش تصویر قطعه ناموفق بود. لطفاً تصویر معتبر JPEG، PNG یا WebP انتخاب کنید.',
+                'Parça görseli işlenemedi. Geçerli JPEG, PNG veya WebP seçin.',
+                (string) ($mediaRes['error'] ?? 'Failed to process part WebP image.')
+            ),
+        ], 422);
+    }
+
+    $imagePath = $mediaRes['image_path'];
+    $newlyCreatedWebpPath = $mediaRes['newly_created_file'];
+
     $insertStmt = $pdo->prepare(
         'INSERT INTO parts (
-            slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
-            name_fa, name_tr, name_en, desc_fa, desc_tr, desc_en,
+            vehicle_id, category_id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
+            name_fa, name_tr, name_en, description_fa, description_tr, description_en,
             origin_fa, origin_tr, origin_en, specs_json,
-            price, price_toman, is_call_for_price, stock, featured_priority, image_webp, svg_diagram_type, is_active
+            price, price_toman, is_call_for_price, stock_qty, featured_priority,
+            image_path, svg_diagram_type, is_featured, is_active
          ) VALUES (
-            :slug, :oem_code, :cross_ref_codes, :category, :renault_model, :engine_codes,
-            :name_fa, :name_tr, :name_en, :desc_fa, :desc_tr, :desc_en,
+            :vehicle_id, :category_id, :slug, :oem_code, :cross_ref_codes, :category, :renault_model, :engine_codes,
+            :name_fa, :name_tr, :name_en, :description_fa, :description_tr, :description_en,
             :origin_fa, :origin_tr, :origin_en, :specs_json,
-            :price, :price_toman, :is_call_for_price, :stock, :featured_priority, :image_webp, :svg_diagram_type, :is_active
+            :price, :price_toman, :is_call_for_price, :stock_qty, :featured_priority,
+            :image_path, :svg_diagram_type, :is_featured, :is_active
          )'
     );
 
+    if ($resolvedVehicleId === null) {
+        $insertStmt->bindValue(':vehicle_id', null, PDO::PARAM_NULL);
+    } else {
+        $insertStmt->bindValue(':vehicle_id', $resolvedVehicleId, PDO::PARAM_INT);
+    }
+    $insertStmt->bindValue(':category_id', $resolvedCategory['id'], PDO::PARAM_INT);
     $insertStmt->bindValue(':slug', $slug, PDO::PARAM_STR);
     $insertStmt->bindValue(':oem_code', $data['oem_code'], PDO::PARAM_STR);
     $insertStmt->bindValue(':cross_ref_codes', $data['cross_ref_codes'], PDO::PARAM_STR);
-    $insertStmt->bindValue(':category', $data['category'], PDO::PARAM_STR);
+    $insertStmt->bindValue(':category', $resolvedCategory['slug'], PDO::PARAM_STR);
     $insertStmt->bindValue(':renault_model', $data['renault_model'], PDO::PARAM_STR);
     $insertStmt->bindValue(':engine_codes', $data['engine_codes'], PDO::PARAM_STR);
     $insertStmt->bindValue(':name_fa', $data['name_fa'], PDO::PARAM_STR);
     $insertStmt->bindValue(':name_tr', $data['name_tr'], PDO::PARAM_STR);
     $insertStmt->bindValue(':name_en', $data['name_en'], PDO::PARAM_STR);
-    $insertStmt->bindValue(':desc_fa', $data['desc_fa'], PDO::PARAM_STR);
-    $insertStmt->bindValue(':desc_tr', $data['desc_tr'], PDO::PARAM_STR);
-    $insertStmt->bindValue(':desc_en', $data['desc_en'], PDO::PARAM_STR);
+    $insertStmt->bindValue(':description_fa', $data['description_fa'], PDO::PARAM_STR);
+    $insertStmt->bindValue(':description_tr', $data['description_tr'], PDO::PARAM_STR);
+    $insertStmt->bindValue(':description_en', $data['description_en'], PDO::PARAM_STR);
     $insertStmt->bindValue(':origin_fa', $data['origin_fa'], PDO::PARAM_STR);
     $insertStmt->bindValue(':origin_tr', $data['origin_tr'], PDO::PARAM_STR);
     $insertStmt->bindValue(':origin_en', $data['origin_en'], PDO::PARAM_STR);
@@ -121,25 +190,26 @@ try {
         $insertStmt->bindValue(':price_toman', (int) $data['price_toman'], PDO::PARAM_INT);
     }
     $insertStmt->bindValue(':is_call_for_price', (int) ($data['is_call_for_price'] ?? 0), PDO::PARAM_INT);
-    $insertStmt->bindValue(':stock', (int) $data['stock'], PDO::PARAM_INT);
+    $insertStmt->bindValue(':stock_qty', (int) $data['stock_qty'], PDO::PARAM_INT);
     $insertStmt->bindValue(':featured_priority', (int) $data['featured_priority'], PDO::PARAM_INT);
-    if ($data['image_webp'] === null) {
-        $insertStmt->bindValue(':image_webp', null, PDO::PARAM_NULL);
+    if ($imagePath === null) {
+        $insertStmt->bindValue(':image_path', null, PDO::PARAM_NULL);
     } else {
-        $insertStmt->bindValue(':image_webp', $data['image_webp'], PDO::PARAM_STR);
+        $insertStmt->bindValue(':image_path', $imagePath, PDO::PARAM_STR);
     }
     $insertStmt->bindValue(':svg_diagram_type', $data['svg_diagram_type'], PDO::PARAM_STR);
+    $insertStmt->bindValue(':is_featured', (int) ($data['is_featured'] ?? 0), PDO::PARAM_INT);
     $insertStmt->bindValue(':is_active', (int) $data['is_active'], PDO::PARAM_INT);
     $insertStmt->execute();
 
     $createdId = (int) $pdo->lastInsertId();
 
     $fetchStmt = $pdo->prepare(
-        'SELECT id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
-                name_fa, name_tr, name_en, desc_fa, desc_tr, desc_en,
+        'SELECT id, vehicle_id, category_id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
+                name_fa, name_tr, name_en, description_fa, description_tr, description_en,
                 origin_fa, origin_tr, origin_en, specs_json,
-                price, price_toman, is_call_for_price, stock, featured_priority, image_webp,
-                svg_diagram_type, is_active, created_at, updated_at
+                price, price_toman, is_call_for_price, stock_qty, featured_priority, image_path,
+                svg_diagram_type, is_featured, is_active, created_at, updated_at
          FROM parts
          WHERE id = :id
          LIMIT 1'
@@ -149,6 +219,8 @@ try {
     $createdRow = $fetchStmt->fetch();
 
     $pdo->commit();
+    // Transaction succeeded — retain newly created WebP file.
+    $newlyCreatedWebpPath = null;
 
     recordAdminLog(
         $pdo,
@@ -174,15 +246,18 @@ try {
     if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
+    if ($newlyCreatedWebpPath !== null) {
+        cleanupManagedWebpFile($newlyCreatedWebpPath);
+    }
     if ($e->getCode() === '23000') {
         sendJson([
             'ok' => false,
             'success' => false,
             'error' => trMsg(
                 $lang,
-                'کد فنی (OEM) یا شناسه قطعه تکراری است.',
-                'OEM parça kodu veya ürün tanımlayıcısı zaten kullanılıyor.',
-                'Duplicate OEM code or part identifier.'
+                'کد فنی (OEM) تکراری است یا ارتباط کلید خارجی معتبر نیست.',
+                'OEM parça kodu zaten kullanılıyor veya ilişkili kategori/araç geçersiz.',
+                'Duplicate OEM code or invalid relational reference.'
             ),
         ], 409);
     }
@@ -200,6 +275,9 @@ try {
 } catch (Throwable $e) {
     if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
+    }
+    if ($newlyCreatedWebpPath !== null) {
+        cleanupManagedWebpFile($newlyCreatedWebpPath);
     }
     error_log('[RENOARMAN api/admin/parts/create.php] ' . $e->getMessage());
     sendJson([

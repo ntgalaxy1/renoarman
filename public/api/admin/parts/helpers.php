@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 /**
- * RENOARMAN (رنوآرمان) — Shared Admin Parts Validation, Normalization & Formatting Helpers
+ * RENOARMAN (رنوآرمان) — Shared Admin Parts Validation, FK Resolution & Formatting Helpers
  */
 
 require_once __DIR__ . '/../../parts/query_helpers.php';
@@ -20,8 +20,8 @@ const RENOARMAN_ALLOWED_DIAGRAMS = [
 ];
 
 /**
- * Normalizes and validates one or more Renault models (CSV string or array) against
- * the 12 canonical Renault model slugs.
+ * Normalizes and validates one or more Renault models (CSV string or array)
+ * supporting both the 12 starter models and any dynamic admin-added vehicles.
  *
  * @return array{ok: bool, models: list<string>, csv: string, error?: string}
  */
@@ -52,9 +52,9 @@ function parseAdminRenaultModels(mixed $raw, string $lang): array
                 'csv' => '',
                 'error' => trMsg(
                     $lang,
-                    'مدل خودروی رنو نامعتبر است. فقط یکی از ۱۲ مدل پشتیبانی‌شده مجاز است.',
-                    'Geçersiz Renault modeli. Yalnızca desteklenen 12 Renault modeli kabul edilir.',
-                    'Invalid Renault vehicle model. Select from the 12 supported Renault models.'
+                    'شناسه مدل خودروی رنو نامعتبر است.',
+                    'Geçersiz Renault araç modeli slug değeri.',
+                    'Invalid Renault vehicle model slug.'
                 ),
             ];
         }
@@ -84,14 +84,11 @@ function parseAdminRenaultModels(mixed $raw, string $lang): array
     ];
 }
 
-/**
- * Normalizes a non-negative decimal price (USD) or returns null if invalid.
- */
 function parseNonNegativeDecimal(mixed $raw): ?float
 {
     if (is_int($raw) || is_float($raw)) {
         $val = (float) $raw;
-        return (is_finite($val) && $val >= 0 && $val <= 9999999.99) ? round($val, 2) : null;
+        return (is_finite($val) && $val >= 0 && $val <= 999999999999.99) ? round($val, 2) : null;
     }
     if (!is_scalar($raw)) {
         return null;
@@ -101,12 +98,9 @@ function parseNonNegativeDecimal(mixed $raw): ?float
         return null;
     }
     $val = (float) $clean;
-    return (is_finite($val) && $val >= 0 && $val <= 9999999.99) ? round($val, 2) : null;
+    return (is_finite($val) && $val >= 0 && $val <= 999999999999.99) ? round($val, 2) : null;
 }
 
-/**
- * Normalizes a non-negative integer (>= 0) or returns null if invalid.
- */
 function parseNonNegativeInt(mixed $raw, int $max = 1000000000): ?int
 {
     if (is_int($raw)) {
@@ -126,9 +120,6 @@ function parseNonNegativeInt(mixed $raw, int $max = 1000000000): ?int
     return (int) $filtered;
 }
 
-/**
- * Normalizes OEM code (uppercase ASCII letters/digits/dashes, 3-64 chars).
- */
 function normalizeOemCodeInput(mixed $raw): string
 {
     $clean = strtoupper(normalizeDigitsToAscii(normalizeTextInput($raw, 64)));
@@ -136,9 +127,6 @@ function normalizeOemCodeInput(mixed $raw): string
     return $clean;
 }
 
-/**
- * Generates a clean deterministic URL slug from an OEM code (e.g., "ren-8200568671").
- */
 function buildPartSlugFromOem(string $oemCode): string
 {
     $base = strtolower(preg_replace('/[^a-zA-Z0-9]+/', '-', $oemCode) ?? '');
@@ -147,12 +135,9 @@ function buildPartSlugFromOem(string $oemCode): string
         $base = bin2hex(random_bytes(4));
     }
     $slug = 'ren-' . $base;
-    return substr($slug, 0, 60);
+    return substr($slug, 0, 76);
 }
 
-/**
- * Normalizes optional CSV list fields (cross_ref_codes / engine_codes) into clean CSV.
- */
 function normalizeCsvStringInput(mixed $raw, int $maxLen = 255): string
 {
     if (is_array($raw)) {
@@ -178,9 +163,6 @@ function normalizeCsvStringInput(mixed $raw, int $maxLen = 255): string
     return substr(implode(',', $clean), 0, $maxLen);
 }
 
-/**
- * Normalizes optional specs payload into valid JSON string for MySQL JSON column.
- */
 function normalizeSpecsJsonInput(mixed $raw): string
 {
     if (is_string($raw) && trim($raw) !== '') {
@@ -223,6 +205,64 @@ function normalizeSpecsJsonInput(mixed $raw): string
 }
 
 /**
+ * Resolves a valid MySQL `categories` row by `category_id` or `category` slug.
+ *
+ * @return array{id: int, slug: string}|null
+ */
+function resolveCategoryFk(PDO $pdo, ?int $categoryId, ?string $categorySlug): ?array
+{
+    if ($categoryId !== null && $categoryId > 0) {
+        $stmt = $pdo->prepare('SELECT id, slug FROM categories WHERE id = :id LIMIT 1');
+        $stmt->bindValue(':id', $categoryId, PDO::PARAM_INT);
+        $stmt->execute();
+        $row = $stmt->fetch();
+        if ($row) {
+            return ['id' => (int) $row['id'], 'slug' => (string) $row['slug']];
+        }
+    }
+    if ($categorySlug !== null && $categorySlug !== '') {
+        $stmt = $pdo->prepare('SELECT id, slug FROM categories WHERE slug = :slug LIMIT 1');
+        $stmt->bindValue(':slug', $categorySlug, PDO::PARAM_STR);
+        $stmt->execute();
+        $row = $stmt->fetch();
+        if ($row) {
+            return ['id' => (int) $row['id'], 'slug' => (string) $row['slug']];
+        }
+    }
+    return null;
+}
+
+/**
+ * Resolves an optional MySQL `vehicles.id` FK by explicit `vehicle_id` or primary model slug.
+ */
+function resolveVehicleFk(PDO $pdo, ?int $vehicleId, array $modelSlugs): ?int
+{
+    if ($vehicleId !== null && $vehicleId > 0) {
+        $stmt = $pdo->prepare('SELECT id FROM vehicles WHERE id = :id LIMIT 1');
+        $stmt->bindValue(':id', $vehicleId, PDO::PARAM_INT);
+        $stmt->execute();
+        $found = $stmt->fetchColumn();
+        if ($found !== false) {
+            return (int) $found;
+        }
+    }
+
+    if (!empty($modelSlugs)) {
+        $stmt = $pdo->prepare('SELECT id FROM vehicles WHERE slug = :slug LIMIT 1');
+        foreach ($modelSlugs as $slug) {
+            $stmt->bindValue(':slug', $slug, PDO::PARAM_STR);
+            $stmt->execute();
+            $found = $stmt->fetchColumn();
+            if ($found !== false) {
+                return (int) $found;
+            }
+        }
+    }
+
+    return null;
+}
+
+/**
  * Formats a complete trilingual MySQL `parts` row for `/admin` responses.
  */
 function formatAdminPartRow(array $row): array
@@ -237,10 +277,17 @@ function formatAdminPartRow(array $row): array
 
     $models = splitCsvColumn(isset($row['renault_model']) ? (string) $row['renault_model'] : null);
     $priceToman = $row['price_toman'] !== null ? (int) $row['price_toman'] : null;
+    $img = !empty($row['image_path']) ? (string) $row['image_path'] : null;
+    $descFa = (string) ($row['description_fa'] ?? '');
+    $descTr = (string) ($row['description_tr'] ?? '');
+    $descEn = (string) ($row['description_en'] ?? '');
+    $stockQty = (int) ($row['stock_qty'] ?? 0);
 
     return [
         'id' => (int) $row['id'],
         'db_id' => (int) $row['id'],
+        'vehicle_id' => $row['vehicle_id'] !== null ? (int) $row['vehicle_id'] : null,
+        'category_id' => (int) ($row['category_id'] ?? 0),
         'slug' => (string) $row['slug'],
         'oem_code' => (string) $row['oem_code'],
         'cross_ref_codes' => splitCsvColumn(isset($row['cross_ref_codes']) ? (string) $row['cross_ref_codes'] : null),
@@ -256,13 +303,16 @@ function formatAdminPartRow(array $row): array
             'tr' => (string) $row['name_tr'],
             'en' => (string) $row['name_en'],
         ],
-        'desc_fa' => (string) $row['desc_fa'],
-        'desc_tr' => (string) $row['desc_tr'],
-        'desc_en' => (string) $row['desc_en'],
+        'description_fa' => $descFa,
+        'description_tr' => $descTr,
+        'description_en' => $descEn,
+        'desc_fa' => $descFa,
+        'desc_tr' => $descTr,
+        'desc_en' => $descEn,
         'short_desc' => [
-            'fa' => (string) $row['desc_fa'],
-            'tr' => (string) $row['desc_tr'],
-            'en' => (string) $row['desc_en'],
+            'fa' => $descFa,
+            'tr' => $descTr,
+            'en' => $descEn,
         ],
         'origin_fa' => (string) $row['origin_fa'],
         'origin_tr' => (string) $row['origin_tr'],
@@ -278,11 +328,13 @@ function formatAdminPartRow(array $row): array
         'price_toman' => $priceToman,
         'is_call_for_price' => (int) ($row['is_call_for_price'] ?? 0) === 1,
         'call_for_price' => (int) ($row['is_call_for_price'] ?? 0) === 1,
-        'stock_qty' => (int) $row['stock'],
-        'stock_count' => (int) $row['stock'],
+        'stock_qty' => $stockQty,
+        'stock_count' => $stockQty,
         'featured_priority' => (int) ($row['featured_priority'] ?? 100),
-        'image_webp' => !empty($row['image_webp']) ? (string) $row['image_webp'] : null,
-        'image_url' => !empty($row['image_webp']) ? (string) $row['image_webp'] : null,
+        'is_featured' => (int) ($row['is_featured'] ?? 0) === 1,
+        'image_path' => $img,
+        'image_webp' => $img,
+        'image_url' => $img,
         'svg_diagram_type' => (string) ($row['svg_diagram_type'] ?: 'timing'),
         'is_active' => (int) ($row['is_active'] ?? 1) === 1,
         'created_at' => (string) ($row['created_at'] ?? ''),
@@ -327,9 +379,10 @@ function validateAdminCreatePartPayload(array $input, string $lang): array
         $fieldErrors['renault_model'] = (string) $modelsRes['error'];
     }
 
-    $rawCategory = normalizeTextInput($input['category'] ?? '', 64);
+    $categoryIdInput = parsePositiveIntId($input['category_id'] ?? null);
+    $rawCategory = normalizeTextInput($input['category'] ?? '', 120);
     $category = normalizePartCategoryFilter($rawCategory);
-    if (!is_string($category)) {
+    if ($categoryIdInput === null && !is_string($category)) {
         $fieldErrors['category'] = trMsg(
             $lang,
             'دسته‌بندی قطعه معتبر نیست.',
@@ -372,13 +425,13 @@ function validateAdminCreatePartPayload(array $input, string $lang): array
         );
     }
 
-    $imageWebp = sanitizeWebpImagePath($input['image_webp'] ?? ($input['image_url'] ?? null));
-    if ($imageWebp === false) {
-        $fieldErrors['image_webp'] = trMsg(
+    $imagePath = sanitizeWebpImagePath($input['image_path'] ?? ($input['image_webp'] ?? ($input['image_url'] ?? null)));
+    if ($imagePath === false) {
+        $fieldErrors['image_path'] = trMsg(
             $lang,
             'مسیر تصویر باید یک فایل WebP معتبر باشد (مثال: /assets/renault/part.webp).',
             'Görsel yolu geçerli bir WebP dosyası olmalıdır (örn: /assets/renault/part.webp).',
-            'image_webp must be a safe relative or HTTPS .webp image path.'
+            'image_path must be a safe relative or HTTPS .webp image path.'
         );
     }
 
@@ -390,9 +443,9 @@ function validateAdminCreatePartPayload(array $input, string $lang): array
         ];
     }
 
-    $descFa = normalizeTextInput($input['desc_fa'] ?? '', 2000);
-    $descTr = normalizeTextInput($input['desc_tr'] ?? '', 2000);
-    $descEn = normalizeTextInput($input['desc_en'] ?? '', 2000);
+    $descFa = normalizeTextInput($input['description_fa'] ?? ($input['desc_fa'] ?? ''), 2000);
+    $descTr = normalizeTextInput($input['description_tr'] ?? ($input['desc_tr'] ?? ''), 2000);
+    $descEn = normalizeTextInput($input['description_en'] ?? ($input['desc_en'] ?? ''), 2000);
 
     $originFa = normalizeTextInput($input['origin_fa'] ?? 'اصلی فرانسه (Renault Genuine)', 160);
     $originTr = normalizeTextInput($input['origin_tr'] ?? 'Orijinal Fransa (Mais OEM)', 160);
@@ -404,25 +457,30 @@ function validateAdminCreatePartPayload(array $input, string $lang): array
     }
 
     $featuredPriority = parseNonNegativeInt($input['featured_priority'] ?? 100, 65000) ?? 100;
+    $isFeatured = array_key_exists('is_featured', $input) ? (filter_var($input['is_featured'], FILTER_VALIDATE_BOOL) ? 1 : 0) : 0;
     $isActive = array_key_exists('is_active', $input) ? (filter_var($input['is_active'], FILTER_VALIDATE_BOOL) ? 1 : 0) : 1;
     $rawCallForPrice = $input['is_call_for_price'] ?? ($input['call_for_price'] ?? false);
     $isCallForPrice = filter_var($rawCallForPrice, FILTER_VALIDATE_BOOL) ? 1 : 0;
+    $autoGenerateImage = filter_var($input['auto_generate_image'] ?? false, FILTER_VALIDATE_BOOL);
 
     return [
         'ok' => true,
         'data' => [
+            'vehicle_id' => parsePositiveIntId($input['vehicle_id'] ?? null),
+            'category_id' => $categoryIdInput,
             'slug' => buildPartSlugFromOem($oemCode),
             'oem_code' => $oemCode,
             'cross_ref_codes' => normalizeCsvStringInput($input['cross_ref_codes'] ?? ''),
-            'category' => (string) $category,
+            'category' => is_string($category) ? $category : '',
+            'models_list' => $modelsRes['models'],
             'renault_model' => $modelsRes['csv'],
             'engine_codes' => normalizeCsvStringInput($input['engine_codes'] ?? ''),
             'name_fa' => $nameFa,
             'name_tr' => $nameTr,
             'name_en' => $nameEn,
-            'desc_fa' => $descFa,
-            'desc_tr' => $descTr,
-            'desc_en' => $descEn,
+            'description_fa' => $descFa,
+            'description_tr' => $descTr,
+            'description_en' => $descEn,
             'origin_fa' => $originFa,
             'origin_tr' => $originTr,
             'origin_en' => $originEn,
@@ -430,10 +488,12 @@ function validateAdminCreatePartPayload(array $input, string $lang): array
             'price' => $price,
             'price_toman' => $priceToman,
             'is_call_for_price' => $isCallForPrice,
-            'stock' => $stockQty,
+            'stock_qty' => $stockQty,
             'featured_priority' => $featuredPriority,
-            'image_webp' => is_string($imageWebp) ? $imageWebp : null,
+            'image_path' => is_string($imagePath) ? $imagePath : null,
+            'auto_generate_image' => $autoGenerateImage,
             'svg_diagram_type' => $diagram,
+            'is_featured' => $isFeatured,
             'is_active' => $isActive,
         ],
     ];

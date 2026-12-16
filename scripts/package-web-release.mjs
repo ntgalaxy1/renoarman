@@ -271,6 +271,12 @@ function main() {
     'sw.js',
     'api/db.php',
     'api/parts/list.php',
+    'api/vehicles/list.php',
+    'api/admin/vehicles/save.php',
+    'api/admin/media/auto-webp.php',
+    'api/admin/media/webp_storage.php',
+    'api/admin/visuals/generate.php',
+    'api/admin/visuals/studio_generator.php',
     'database/schema.sql',
     'database/cpanel.env.example',
   ];

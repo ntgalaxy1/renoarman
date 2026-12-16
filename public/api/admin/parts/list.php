@@ -5,8 +5,8 @@ declare(strict_types=1);
  * RENOARMAN (رنوآرمان) — Admin Parts Catalog List Endpoint
  * Route: GET /api/admin/parts/list.php
  *
- * Returns full trilingual part records (including inactive items when requested)
- * with safe LIMIT/OFFSET pagination for the /admin catalog manager.
+ * Returns full trilingual part records with relational `vehicle_id` and
+ * `category_id` FKs and safe LIMIT/OFFSET pagination for the /admin manager.
  */
 
 require_once __DIR__ . '/../../db.php';
@@ -31,45 +31,60 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET') {
 $pagination = parsePaginationParams($_GET, 25, 100);
 $includeInactive = in_array(strtolower((string) ($_GET['include_inactive'] ?? '0')), ['1', 'true', 'yes'], true);
 $q = normalizeTextInput($_GET['q'] ?? '', 120);
-$categoryFilter = normalizePartCategoryFilter(normalizeTextInput($_GET['category'] ?? '', 64));
-$modelFilter = normalizeRenaultModelFilter(normalizeTextInput($_GET['model'] ?? '', 40));
+$categoryFilter = normalizePartCategoryFilter(normalizeTextInput($_GET['category'] ?? '', 120));
+$categoryIdFilter = parsePositiveIntId($_GET['category_id'] ?? null);
+$modelFilter = normalizeRenaultModelFilter(normalizeTextInput($_GET['model'] ?? '', 100));
+$vehicleIdFilter = parsePositiveIntId($_GET['vehicle_id'] ?? null);
 
 try {
     $pdo = getDbConnection();
     requireAdminUser($pdo, $lang);
 
     $clauses = [];
-    $bindings = [];
+    $strBindings = [];
+    $intBindings = [];
 
     if (!$includeInactive) {
-        $clauses[] = 'is_active = 1';
+        $clauses[] = 'p.is_active = 1';
     }
 
-    if (is_string($categoryFilter)) {
-        $clauses[] = 'category = :cat_filter';
-        $bindings[':cat_filter'] = $categoryFilter;
+    if ($categoryIdFilter !== null) {
+        $clauses[] = 'p.category_id = :cat_id_filter';
+        $intBindings[':cat_id_filter'] = $categoryIdFilter;
+    } elseif (is_string($categoryFilter)) {
+        $clauses[] = '(c.slug = :cat_filter_c OR p.category = :cat_filter_p)';
+        $strBindings[':cat_filter_c'] = $categoryFilter;
+        $strBindings[':cat_filter_p'] = $categoryFilter;
     }
 
-    if (is_string($modelFilter)) {
-        $clauses[] = 'FIND_IN_SET(:model_filter, renault_model) > 0';
-        $bindings[':model_filter'] = $modelFilter;
+    if ($vehicleIdFilter !== null) {
+        $clauses[] = 'p.vehicle_id = :veh_id_filter';
+        $intBindings[':veh_id_filter'] = $vehicleIdFilter;
+    } elseif (is_string($modelFilter)) {
+        $clauses[] = '(v.slug = :model_filter_v OR FIND_IN_SET(:model_filter_csv, p.renault_model) > 0)';
+        $strBindings[':model_filter_v'] = $modelFilter;
+        $strBindings[':model_filter_csv'] = $modelFilter;
     }
 
     if ($q !== '') {
         $like = '%' . escapeSqlLikeTerm($q) . '%';
-        $clauses[] = "(oem_code LIKE :q_oem ESCAPE '!' OR name_fa LIKE :q_fa ESCAPE '!' OR name_tr LIKE :q_tr ESCAPE '!' OR name_en LIKE :q_en ESCAPE '!' OR renault_model LIKE :q_model ESCAPE '!')";
-        $bindings[':q_oem'] = $like;
-        $bindings[':q_fa'] = $like;
-        $bindings[':q_tr'] = $like;
-        $bindings[':q_en'] = $like;
-        $bindings[':q_model'] = $like;
+        $clauses[] = "(p.oem_code LIKE :q_oem ESCAPE '!' OR p.name_fa LIKE :q_fa ESCAPE '!' OR p.name_tr LIKE :q_tr ESCAPE '!' OR p.name_en LIKE :q_en ESCAPE '!' OR p.renault_model LIKE :q_model ESCAPE '!')";
+        $strBindings[':q_oem'] = $like;
+        $strBindings[':q_fa'] = $like;
+        $strBindings[':q_tr'] = $like;
+        $strBindings[':q_en'] = $like;
+        $strBindings[':q_model'] = $like;
     }
 
     $whereSql = !empty($clauses) ? implode(' AND ', $clauses) : '1 = 1';
+    $joinSql = 'FROM parts p INNER JOIN categories c ON c.id = p.category_id LEFT JOIN vehicles v ON v.id = p.vehicle_id';
 
-    $countStmt = $pdo->prepare("SELECT COUNT(*) FROM parts WHERE {$whereSql}");
-    foreach ($bindings as $ph => $val) {
+    $countStmt = $pdo->prepare("SELECT COUNT(*) {$joinSql} WHERE {$whereSql}");
+    foreach ($strBindings as $ph => $val) {
         $countStmt->bindValue($ph, $val, PDO::PARAM_STR);
+    }
+    foreach ($intBindings as $ph => $val) {
+        $countStmt->bindValue($ph, $val, PDO::PARAM_INT);
     }
     $countStmt->execute();
     $totalItems = (int) $countStmt->fetchColumn();
@@ -78,18 +93,24 @@ try {
     $items = [];
     if ($totalItems > 0 && $pagination['offset'] < $totalItems) {
         $stmt = $pdo->prepare(
-            "SELECT id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
-                    name_fa, name_tr, name_en, desc_fa, desc_tr, desc_en,
-                    origin_fa, origin_tr, origin_en, specs_json,
-                    price, price_toman, is_call_for_price, stock, featured_priority, image_webp,
-                    svg_diagram_type, is_active, created_at, updated_at
-             FROM parts
+            "SELECT p.id, p.vehicle_id, p.category_id, p.slug, p.oem_code, p.cross_ref_codes,
+                    COALESCE(c.slug, p.category) AS category, p.renault_model, p.engine_codes,
+                    p.name_fa, p.name_tr, p.name_en,
+                    p.description_fa, p.description_tr, p.description_en,
+                    p.origin_fa, p.origin_tr, p.origin_en, p.specs_json,
+                    p.price, p.price_toman, p.is_call_for_price, p.stock_qty,
+                    p.featured_priority, p.image_path, p.svg_diagram_type,
+                    p.is_featured, p.is_active, p.created_at, p.updated_at
+             {$joinSql}
              WHERE {$whereSql}
-             ORDER BY is_active DESC, featured_priority DESC, id DESC
+             ORDER BY p.is_active DESC, p.is_featured DESC, p.featured_priority DESC, p.id DESC
              LIMIT :limit OFFSET :offset"
         );
-        foreach ($bindings as $ph => $val) {
+        foreach ($strBindings as $ph => $val) {
             $stmt->bindValue($ph, $val, PDO::PARAM_STR);
+        }
+        foreach ($intBindings as $ph => $val) {
+            $stmt->bindValue($ph, $val, PDO::PARAM_INT);
         }
         $stmt->bindValue(':limit', $pagination['per_page'], PDO::PARAM_INT);
         $stmt->bindValue(':offset', $pagination['offset'], PDO::PARAM_INT);

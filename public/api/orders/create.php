@@ -118,13 +118,13 @@ try {
     $pdo->beginTransaction();
 
     $partByIdStmt = $pdo->prepare(
-        'SELECT id, slug, oem_code, name_fa, name_tr, name_en, price, stock
+        'SELECT id, slug, oem_code, name_fa, name_tr, name_en, price, stock_qty
          FROM parts
          WHERE id = :id AND is_active = 1
          FOR UPDATE'
     );
     $partBySlugStmt = $pdo->prepare(
-        'SELECT id, slug, oem_code, name_fa, name_tr, name_en, price, stock
+        'SELECT id, slug, oem_code, name_fa, name_tr, name_en, price, stock_qty
          FROM parts
          WHERE slug = :slug AND is_active = 1
          FOR UPDATE'
@@ -132,8 +132,8 @@ try {
     // Unique placeholders (:qty_deduct and :qty_check) required for native PDO prepares
     $stockStmt = $pdo->prepare(
         'UPDATE parts
-         SET stock = stock - :qty_deduct
-         WHERE id = :id AND stock >= :qty_check'
+         SET stock_qty = stock_qty - :qty_deduct
+         WHERE id = :id AND stock_qty >= :qty_check'
     );
 
     $subtotal = 0.0;
@@ -168,7 +168,7 @@ try {
         $resolvedPartDbId = (int) $part['id'];
         $resolvedPartSlug = !empty($part['slug']) ? (string) $part['slug'] : (string) $resolvedPartDbId;
 
-        if ((int) $part['stock'] < $qty) {
+        if ((int) $part['stock_qty'] < $qty) {
             $pdo->rollBack();
             sendJson([
                 'ok' => false,

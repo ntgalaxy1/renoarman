@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Building2,
+  Car,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -30,6 +31,7 @@ import {
   Type,
   Upload,
   Users,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
@@ -50,8 +52,8 @@ import {
   SupplierInquiryRecord,
   SupplierStatus,
   SvgDiagramType,
+  VehicleRecord,
 } from '../types/store';
-import { RENAULT_MODELS } from '../data/renaultParts';
 import {
   formatPriceByLanguage,
   getDirectionForLanguage,
@@ -66,6 +68,7 @@ import { RenoArmanCombinedLogo } from './Header';
 import { AdminAuthGate, AdminPasswordChangeCard } from './admin/AdminAuthGate';
 import { AdminUsersTab } from './admin/AdminUsersTab';
 import { AdminCategoriesTab } from './admin/AdminCategoriesTab';
+import { AdminVehiclesTab } from './admin/AdminVehiclesTab';
 import { AdminBulkPricingModal } from './admin/AdminBulkPricingModal';
 import { AdminPaymentsTab } from './admin/AdminPaymentsTab';
 import { AdminShippingLabelModal } from './admin/AdminShippingLabelModal';
@@ -73,6 +76,7 @@ import { AdminLogsTab } from './admin/AdminLogsTab';
 
 export type AdminTabId =
   | 'catalog'
+  | 'vehicles'
   | 'categories'
   | 'orders'
   | 'payments'
@@ -133,6 +137,7 @@ interface AdminDashboardProps {
   lang: Language;
   onSelectLang: (lang: Language) => void;
   catalog: SparePart[];
+  vehicles: VehicleRecord[];
   categories: CategoryRecord[];
   orders: CustomerOrder[];
   ordersPagination: AdminPagination;
@@ -197,16 +202,40 @@ interface AdminDashboardProps {
     id?: number;
     slug: string;
     name: { fa: string; tr: string; en: string };
+    description?: { fa: string; tr: string; en: string };
     imageWebp?: string | null;
+    autoGenerateImage?: boolean;
     accentIcon: SvgDiagramType;
     sortOrder: number;
     isActive: boolean;
   }) => Promise<{ ok: boolean; message?: string; error?: string }>;
-  onDeleteCategory: (id: number) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onDeleteCategory: (
+    id: number,
+    options?: { deactivateIfInUse?: boolean; reassignToCategoryId?: number }
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onSaveVehicle: (vehicle: {
+    id?: number;
+    slug: string;
+    name: { fa: string; tr: string; en: string };
+    shortName?: { fa: string; tr: string; en: string };
+    yearRange: string;
+    engineSummary?: string;
+    imagePath?: string | null;
+    autoGenerateImage?: boolean;
+    sortOrder: number;
+    isActive: boolean;
+  }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onDeleteVehicle: (id: number) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onUploadWebp: (
     file: File,
-    kind: 'part' | 'category'
+    kind: 'vehicle' | 'part' | 'category'
   ) => Promise<{ ok: boolean; url?: string; error?: string }>;
+  onGenerateStudioVisual: (input: {
+    kind: 'vehicle' | 'category' | 'part';
+    slug: string;
+    label: string;
+    subtitle?: string;
+  }) => Promise<{ ok: boolean; url?: string; error?: string }>;
   onUpdateOrderStatus: (
     order: CustomerOrder,
     status: OrderStatus,
@@ -242,6 +271,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   lang,
   onSelectLang,
   catalog,
+  vehicles,
   categories,
   orders,
   ordersPagination,
@@ -281,7 +311,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onResetCatalog,
   onSaveCategory,
   onDeleteCategory,
+  onSaveVehicle,
+  onDeleteVehicle,
   onUploadWebp,
+  onGenerateStudioVisual,
   onUpdateOrderStatus,
   onFilterOrders,
   onSearchOrders,
@@ -323,6 +356,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [isPartModalOpen, setIsPartModalOpen] = useState(false);
   const [modalSaving, setModalSaving] = useState(false);
   const [uploadingPartWebp, setUploadingPartWebp] = useState(false);
+  const [generatingPartWebp, setGeneratingPartWebp] = useState(false);
   const [modalFieldErrors, setModalFieldErrors] = useState<AdminPartValidationResult['errors']>({});
   const [modalError, setModalError] = useState<string | null>(null);
 
@@ -339,7 +373,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setErrorNotice(msg);
   };
 
-  const twelveModels = useMemo(() => RENAULT_MODELS.filter((m) => m.id !== 'all'), []);
+  const selectableVehicles = useMemo(
+    () =>
+      [...vehicles].sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id),
+    [vehicles]
+  );
   const selectableCategories = useMemo(
     () => categories.map((c) => ({ id: c.slug, name: c.name })),
     [categories]
@@ -418,8 +456,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         tr: 'Orijinal Fransa (Mais)',
         en: 'Made in France (Renault OEM)',
       },
-      imageUrl: PRODUCT_WEBP_ASSETS[0].url,
+      imageUrl: '',
       svgDiagramType: 'timing',
+      isFeatured: false,
       isActive: true,
     });
     setIsPartModalOpen(true);
@@ -449,6 +488,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } finally {
       setUploadingPartWebp(false);
       e.target.value = '';
+    }
+  };
+
+  const handleGeneratePartVisual = async () => {
+    if (!editingPart) return;
+    setGeneratingPartWebp(true);
+    setModalError(null);
+    try {
+      const slugSeed = editingPart.oemCode || editingPart.name.en || editingPart.id;
+      const res = await onGenerateStudioVisual({
+        kind: 'part',
+        slug: slugSeed,
+        label: editingPart.name.en || editingPart.name.fa || 'Renault Genuine Part',
+        subtitle: editingPart.oemCode ? `OEM ${editingPart.oemCode.toUpperCase()}` : 'RENAULT OEM',
+      });
+      if (!res.ok || !res.url) {
+        setModalError(res.error || 'Failed to generate studio WebP visual.');
+      } else {
+        setEditingPart({ ...editingPart, imageUrl: res.url });
+        showToast(
+          lang === 'fa'
+            ? 'تصویر استودیویی WebP قطعه به صورت خودکار تولید شد.'
+            : 'Dark-studio WebP visual generated for spare part.'
+        );
+      }
+    } finally {
+      setGeneratingPartWebp(false);
     }
   };
 
@@ -936,7 +1002,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <nav
               aria-label="Admin Sections"
               role="tablist"
-              className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-1.5 p-1.5 rounded-2xl bg-[#111622] border border-slate-800 min-w-0"
+              className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-1.5 p-1.5 rounded-2xl bg-[#111622] border border-slate-800 min-w-0"
             >
               {(
                 [
@@ -947,6 +1013,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       fa: `کالاها (${catalog.length})`,
                       tr: `Parçalar (${catalog.length})`,
                       en: `Parts (${catalog.length})`,
+                    },
+                  },
+                  {
+                    id: 'vehicles' as AdminTabId,
+                    icon: Car,
+                    label: {
+                      fa: `خودروها (${vehicles.length})`,
+                      tr: `Araçlar (${vehicles.length})`,
+                      en: `Vehicles (${vehicles.length})`,
                     },
                   },
                   {
@@ -1077,9 +1152,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       onChange={(e) => setCatalogModelFilter(e.target.value as RenaultModelId)}
                       className="rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2 text-xs font-bold text-white focus:border-[#F7C300] focus:outline-none"
                     >
-                      {RENAULT_MODELS.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name[lang]}
+                      <option value="all">{lang === 'fa' ? 'همه مدل‌های رنو' : lang === 'tr' ? 'Tüm Modeller' : 'All Models'}</option>
+                      {selectableVehicles.map((v) => (
+                        <option key={v.slug} value={v.slug}>
+                          {v.name[lang]}
                         </option>
                       ))}
                     </select>
@@ -1365,6 +1441,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             )}
 
             {/* ====================================================================
+                TAB 1B: RENAULT VEHICLES CRUD WITH DARK-STUDIO VISUALS
+                ==================================================================== */}
+            {activeTab === 'vehicles' && (
+              <AdminVehiclesTab
+                lang={lang}
+                vehicles={vehicles}
+                onSaveVehicle={onSaveVehicle}
+                onDeleteVehicle={onDeleteVehicle}
+                onUploadWebp={(file) => onUploadWebp(file, 'vehicle')}
+                onGenerateStudioVisual={(input) => onGenerateStudioVisual(input)}
+                onToast={showToast}
+                onError={showError}
+              />
+            )}
+
+            {/* ====================================================================
                 TAB 2: DYNAMIC CATEGORIES CRUD WITH DARK-STUDIO VISUALS
                 ==================================================================== */}
             {activeTab === 'categories' && (
@@ -1374,6 +1466,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 onSaveCategory={onSaveCategory}
                 onDeleteCategory={onDeleteCategory}
                 onUploadWebp={(file) => onUploadWebp(file, 'category')}
+                onGenerateStudioVisual={(input) => onGenerateStudioVisual(input)}
                 onToast={showToast}
                 onError={showError}
               />
@@ -2308,54 +2401,89 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               <div className="space-y-3">
-                <label className="inline-flex items-center gap-2 rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2 text-xs font-bold text-[#F7C300] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(editingPart.callForPrice)}
-                    onChange={(e) =>
-                      setEditingPart({ ...editingPart, callForPrice: e.target.checked })
-                    }
-                    className="accent-[#F7C300]"
-                  />
-                  <span>
-                    {lang === 'fa'
-                      ? 'نمایش برچسب «استعلام لحظه‌ای» به‌جای قیمت ثابت'
-                      : 'Display "Call for Price" instead of fixed price'}
-                  </span>
-                </label>
+                <div className="flex flex-wrap gap-2">
+                  <label className="inline-flex items-center gap-2 rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2 text-xs font-bold text-[#F7C300] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingPart.callForPrice)}
+                      onChange={(e) =>
+                        setEditingPart({ ...editingPart, callForPrice: e.target.checked })
+                      }
+                      className="accent-[#F7C300]"
+                    />
+                    <span>
+                      {lang === 'fa'
+                        ? 'نمایش برچسب «استعلام لحظه‌ای» به‌جای قیمت ثابت'
+                        : 'Display "Call for Price" instead of fixed price'}
+                    </span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 rounded-xl bg-[#090C12] border border-slate-700 px-3 py-2 text-xs font-bold text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingPart.isFeatured)}
+                      onChange={(e) =>
+                        setEditingPart({ ...editingPart, isFeatured: e.target.checked })
+                      }
+                      className="accent-[#F7C300]"
+                    />
+                    <span>{lang === 'fa' ? 'قطعه ویژه (Featured)' : 'Featured Part'}</span>
+                  </label>
+                </div>
 
                 <div>
-                  <div className="flex items-center justify-between gap-2 mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                     <label className="font-bold text-slate-300">WebP Product Image</label>
-                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer">
-                      <Upload className="w-3.5 h-3.5 text-[#F7C300]" />
-                      <span>
-                        {uploadingPartWebp
-                          ? '...'
-                          : lang === 'fa'
-                          ? 'آپلود WebP جدید'
-                          : 'Upload WebP'}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/webp,.webp"
-                        onChange={handleUploadPartImage}
-                        className="hidden"
-                      />
-                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={generatingPartWebp}
+                        onClick={handleGeneratePartVisual}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#F7C300]/15 border border-[#F7C300]/50 hover:bg-[#F7C300]/25 text-[#F7C300] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <Wand2 className="w-3.5 h-3.5" />
+                        <span>
+                          {generatingPartWebp
+                            ? '...'
+                            : lang === 'fa'
+                            ? 'تولید خودکار تصویر استودیویی WebP'
+                            : 'Auto-Generate Matching WebP Visual'}
+                        </span>
+                      </button>
+                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer">
+                        <Upload className="w-3.5 h-3.5 text-[#F7C300]" />
+                        <span>
+                          {uploadingPartWebp
+                            ? '...'
+                            : lang === 'fa'
+                            ? 'آپلود تصویر (→ WebP)'
+                            : 'Upload Image (→ WebP)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/webp,image/jpeg,image/png,.webp,.jpg,.jpeg,.png"
+                          onChange={handleUploadPartImage}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                   </div>
                   <select
                     dir="ltr"
                     value={
                       PRODUCT_WEBP_ASSETS.some((a) => a.url === editingPart.imageUrl)
                         ? editingPart.imageUrl
-                        : PRODUCT_WEBP_ASSETS[0].url
+                        : ''
                     }
                     onChange={(e) =>
                       setEditingPart({ ...editingPart, imageUrl: e.target.value })
                     }
                     className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-3 py-2 text-white"
                   >
+                    <option value="">
+                      {lang === 'fa'
+                        ? 'تولید خودکار تصویر استودیویی WebP هنگام ذخیره'
+                        : 'Auto-generate dark-studio WebP on save'}
+                    </option>
                     {PRODUCT_WEBP_ASSETS.map((img) => (
                       <option key={img.url} value={img.url}>
                         {img.label}
@@ -2367,7 +2495,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <img
                         src={resolveUploadedPreviewImage(editingPart.imageUrl) || editingPart.imageUrl}
                         alt="Preview"
-                        className="w-12 h-12 rounded-lg bg-white object-contain p-1 shrink-0"
+                        className="w-12 h-12 rounded-lg bg-[#0D0D0D] object-cover p-0.5 shrink-0 border border-[#F7C300]/30"
                       />
                       <span dir="ltr" className="text-[11px] font-mono text-slate-400 truncate">
                         {editingPart.imageUrl}
@@ -2382,15 +2510,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <div>
                 <span className="block font-bold text-slate-300 mb-1.5">
-                  Compatible Renault Models (12 Models) *
+                  Compatible Renault Models ({selectableVehicles.length}) *
                 </span>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                  {twelveModels.map((m) => {
-                    const modelId = m.id as Exclude<RenaultModelId, 'all'>;
+                  {selectableVehicles.map((v) => {
+                    const modelId = v.slug as Exclude<RenaultModelId, 'all'>;
                     const checked = editingPart.compatibleModels.includes(modelId);
                     return (
                       <label
-                        key={m.id}
+                        key={v.slug}
                         className="flex items-center gap-2 rounded-lg bg-[#090C12] border border-slate-800 px-2.5 py-1.5 cursor-pointer"
                       >
                         <input
@@ -2404,7 +2532,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           }}
                           className="accent-[#FFCC00]"
                         />
-                        <span className="truncate text-[11px]">{m.shortName[lang]}</span>
+                        <span className="truncate text-[11px]">
+                          {(v.shortName || v.name)[lang]}
+                        </span>
                       </label>
                     );
                   })}
@@ -2449,6 +2579,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           lang={lang}
           catalog={catalog}
           categories={categories}
+          vehicles={vehicles}
           onClose={() => setIsBulkPricingOpen(false)}
           onApplyBulkPricing={onBulkUpdatePricing}
           onToast={showToast}

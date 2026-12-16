@@ -90,7 +90,7 @@ function writeReleaseArtifactsMetadata({ appId, versionName, versionCode }) {
     '',
     '## cPanel (`public_html`) Upload Steps',
     `1. Upload \`${webZipName}\` to **cPanel -> File Manager -> \`public_html\`** and click **Extract**.`,
-    '2. On initial setup, import `database/schema.sql` in **phpMyAdmin**, configure server env secrets (`RENOARMAN_DB_*`, `RENOARMAN_AUTH_SECRET`), and delete `database/` from `public_html`.',
+    '2. On initial setup, import `database/schema.sql` in **phpMyAdmin**, configure server env secrets outside `public_html` (`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASS`, `APP_TOKEN_SECRET`, `AUTO_INIT_SCHEMA`, `AUTO_SEED_ENABLED`), and delete `database/` from `public_html`.',
     '3. Verify `https://renoarman.ir/`, `https://renoarman.ir/admin`, `/api/parts/list.php`, and `/.well-known/assetlinks.json`.',
     '',
     '## Google Play & Cafe Bazaar Upload Steps',

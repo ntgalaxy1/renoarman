@@ -637,14 +637,20 @@ export function validateAdminPartInput(
   }
 
   const validModels = Array.isArray(input.compatibleModels)
-    ? input.compatibleModels.filter((m) => (CANONICAL_RENAULT_MODELS as readonly string[]).includes(m))
+    ? input.compatibleModels.filter((m) => {
+        const clean = String(m).trim().toLowerCase();
+        return (
+          (CANONICAL_RENAULT_MODELS as readonly string[]).includes(clean) ||
+          (clean !== 'all' && /^[a-z0-9][a-z0-9_-]{1,96}$/.test(clean))
+        );
+      })
     : [];
   if (validModels.length === 0) {
     errors.compatibleModels =
       lang === 'fa'
-        ? 'حداقل یک مدل خودروی رنو از فهرست ۱۲ مدل انتخاب کنید.'
+        ? 'انتخاب حداقل یک مدل خودروی رنو الزامی است.'
         : lang === 'tr'
-        ? 'Desteklenen 12 Renault modelinden en az birini seçiniz.'
+        ? 'En az bir uyumlu Renault araç modeli seçiniz.'
         : 'Select at least one compatible Renault vehicle model.';
   }
 

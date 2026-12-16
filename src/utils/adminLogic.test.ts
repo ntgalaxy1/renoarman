@@ -4,11 +4,20 @@ import {
   applyBulkPricingRule,
   buildCsvContent,
   computeAdminKpis,
+  DEFAULT_VEHICLES,
   escapeCsvCell,
   sanitizeCategorySlug,
+  sanitizeVehicleSlug,
   validateAdminPasswordChange,
   validateTrackingCode,
 } from './adminLogic';
+import {
+  detectStudioArchetype,
+  resolveStudioFallbackPreset,
+  resolveStudioVisualMeta,
+  sanitizeStudioSlug,
+  validateImageFileHeader,
+} from './studioVisualGenerator';
 import { CustomerOrder, PaymentRecord, SparePart } from '../types/store';
 
 const sampleParts: SparePart[] = [
@@ -55,6 +64,71 @@ describe('adminLogic pure utilities', () => {
     assert.equal(sanitizeCategorySlug('all'), '');
     assert.equal(sanitizeCategorySlug('!!!'), '');
     assert.equal(sanitizeCategorySlug('a'), '');
+  });
+
+  it('sanitizes dynamic Renault vehicle slugs and exposes 12 default vehicles with unique WebP assets', () => {
+    assert.equal(sanitizeVehicleSlug('  Renault Clio ۵  '), 'renault-clio-5');
+    assert.equal(sanitizeVehicleSlug('arkana_e_tech'), 'arkana_e_tech');
+    assert.equal(sanitizeVehicleSlug('all'), '');
+    assert.equal(sanitizeVehicleSlug('$$$'), '');
+    assert.equal(DEFAULT_VEHICLES.length, 12);
+    assert.equal(new Set(DEFAULT_VEHICLES.map((v) => v.slug)).size, 12);
+    assert.ok(DEFAULT_VEHICLES.every((v) => Boolean(v.imagePath && v.imagePath.endsWith('.webp'))));
+  });
+
+  it('resolves deterministic dark-studio visual slugs, archetypes, metadata, and fallback WebP presets', () => {
+    assert.equal(sanitizeStudioSlug('  Renault Arkana ۵  '), 'renault-arkana-5');
+    assert.equal(sanitizeStudioSlug('!!!', 'fallback-id'), 'fallback-id');
+
+    assert.equal(detectStudioArchetype('vehicle', 'arkana-suv'), 'suv');
+    assert.equal(detectStudioArchetype('vehicle', 'clio-5'), 'hatchback');
+    assert.equal(detectStudioArchetype('vehicle', 'talisman'), 'sedan');
+    assert.equal(detectStudioArchetype('category', 'brakes'), 'brakes');
+    assert.equal(detectStudioArchetype('category', 'جلوبندی و تعلیق'), 'suspension');
+    assert.equal(detectStudioArchetype('part', 'hvac radiator'), 'cooling');
+    assert.equal(detectStudioArchetype('part', 'برق و سنسور'), 'electrical');
+
+    const vehicleMeta = resolveStudioVisualMeta('vehicle', 'clio-5', 'Renault Clio 5', '2020–2026');
+    assert.equal(vehicleMeta.width, 768);
+    assert.equal(vehicleMeta.height, 512);
+    assert.equal(vehicleMeta.archetype, 'hatchback');
+    assert.equal(vehicleMeta.storageFolder, '/uploads/webp/vehicles');
+    assert.equal(vehicleMeta.publicPath, '/uploads/webp/vehicles/vehicle_clio-5.webp');
+    assert.equal(vehicleMeta.badgeText, 'RENOARMAN · RENAULT STUDIO');
+
+    const categoryMeta = resolveStudioVisualMeta('category', 'exhaust', 'Exhaust System', 'OEM');
+    assert.equal(categoryMeta.storageFolder, '/uploads/webp/categories');
+    assert.equal(categoryMeta.publicPath, '/uploads/webp/categories/category_exhaust.webp');
+
+    const brakePartMeta = resolveStudioVisualMeta(
+      'part',
+      '40206-3149R',
+      'Front Brake Disc Rotor',
+      'OEM 40206-3149R'
+    );
+    assert.equal(brakePartMeta.width, 640);
+    assert.equal(brakePartMeta.height, 640);
+    assert.equal(brakePartMeta.archetype, 'brakes');
+    assert.equal(brakePartMeta.storageFolder, '/uploads/webp/parts');
+    assert.equal(brakePartMeta.publicPath, '/uploads/webp/parts/part_40206-3149r.webp');
+    assert.equal(brakePartMeta.badgeText, 'RENOARMAN · GENUINE PART');
+
+    const fallbackPreset = resolveStudioFallbackPreset('category', 'electrical');
+    assert.equal(fallbackPreset, '/assets/renault/cat_electrical.webp');
+    assert.ok(resolveStudioFallbackPreset('vehicle', 'clio-5').endsWith('.webp'));
+  });
+
+  it('validates strict WebP, JPEG, and PNG magic bytes while rejecting non-image payloads', () => {
+    const webpHeader = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+    const jpegHeader = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+    const pngHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const phpHeader = new Uint8Array(Array.from('<?php echo 1; ?>').map((c) => c.charCodeAt(0)));
+
+    assert.equal(validateImageFileHeader(webpHeader), 'webp');
+    assert.equal(validateImageFileHeader(jpegHeader), 'jpeg');
+    assert.equal(validateImageFileHeader(pngHeader), 'png');
+    assert.equal(validateImageFileHeader(phpHeader), null);
+    assert.equal(validateImageFileHeader(new Uint8Array([0x00, 0x01])), null);
   });
 
   it('validates admin password change rules strictly', () => {

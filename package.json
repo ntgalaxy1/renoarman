@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js release",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/utils/storeLogic.test.ts src/utils/adminLogic.test.ts src/config/env.test.ts src/utils/fontPairing.test.ts src/utils/catalogCache.test.ts src/utils/releaseRules.test.ts",
+    "test": "tsx --test src/utils/storeLogic.test.ts src/utils/adminLogic.test.ts src/config/env.test.ts src/utils/fontPairing.test.ts src/utils/catalogCache.test.ts src/utils/releaseRules.test.ts src/utils/schemaContract.test.ts",
     "release:web": "node scripts/package-web-release.mjs",
     "release:android:sync": "npm run build && npx cap sync android",
     "release:android:zip": "node scripts/package-android-release.mjs",

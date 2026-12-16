@@ -2,11 +2,13 @@
 declare(strict_types=1);
 
 /**
- * RENOARMAN (رنوآرمان) — Shared PHP 8+ MySQL PDO, Auth, Admin Guard, Validation & Mail Bootstrap
+ * RENOARMAN (رنوآرمان) — Shared PHP 8+ MySQL PDO, Auto-Initialization, Auth & Validation Bootstrap
  *
  * Provides:
- * - Server-only environment loading outside the public web root
- * - Native PDO MySQL connection (ERRMODE_EXCEPTION, ATTR_EMULATE_PREPARES => false, utf8mb4)
+ * - Server-only environment loading strictly outside the public web root
+ * - Native PDO MySQL connection (ERRMODE_EXCEPTION, FETCH_ASSOC, EMULATE_PREPARES => false, utf8mb4)
+ * - Automatic idempotent schema & index initialization (`AUTO_INIT_SCHEMA`) + non-destructive upgrades
+ * - Safe empty-table-only initial seeding (`AUTO_SEED_ENABLED`) for vehicles, categories, and parts
  * - Strict CORS (explicit ALLOWED_ORIGIN only) & JSON security headers
  * - Dual JSON & form-encoded payload reader (POST / PUT / DELETE)
  * - HMAC-SHA256 stateless Bearer token issuance & verification with role claims
@@ -108,6 +110,15 @@ function getServerEnv(string $key, string $default = ''): string
     return $default;
 }
 
+function getServerEnvBool(string $key, bool $default = true): bool
+{
+    $raw = strtolower(trim(getServerEnv($key, $default ? 'true' : 'false')));
+    if ($raw === '') {
+        return $default;
+    }
+    return in_array($raw, ['1', 'true', 'yes', 'on'], true);
+}
+
 loadServerEnvFile();
 
 if (!headers_sent()) {
@@ -144,28 +155,140 @@ function getDbConnection(): PDO
     $dbPass = getServerEnv('DB_PASS', '');
 
     $dsn = sprintf('mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4', $host, $port, $dbName);
-    $pdo = new PDO($dsn, $dbUser, $dbPass, [
+    $options = [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false,
-    ]);
+    ];
+    if (defined('PDO::MYSQL_ATTR_INIT_COMMAND')) {
+        $options[PDO::MYSQL_ATTR_INIT_COMMAND] = 'SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci';
+    }
+    $pdo = new PDO($dsn, $dbUser, $dbPass, $options);
 
     return $pdo;
 }
 
 /**
- * Idempotently ensures all Admin Panel MySQL tables & columns exist (utf8mb4).
- * Safe to call at the start of any /api/admin/* or /api/categories/* request.
+ * Executes a callback inside a PDO transaction with automatic commit/rollBack.
+ * Safe for nested callers (reuses an already-active transaction).
+ *
+ * @template T
+ * @param callable(PDO): T $callback
+ * @return T
  */
-function ensureAdminSchema(PDO $pdo): void
+function runInTransaction(PDO $pdo, callable $callback): mixed
 {
-    static $migrated = false;
-    if ($migrated) {
+    $startedHere = !$pdo->inTransaction();
+    if ($startedHere) {
+        $pdo->beginTransaction();
+    }
+
+    try {
+        $result = $callback($pdo);
+        if ($startedHere && $pdo->inTransaction()) {
+            $pdo->commit();
+        }
+        return $result;
+    } catch (Throwable $e) {
+        if ($startedHere && $pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
+    }
+}
+
+/**
+ * Checks whether a column exists on a MySQL table in the current database.
+ */
+function dbColumnExists(PDO $pdo, string $table, string $column): bool
+{
+    $stmt = $pdo->prepare(
+        'SELECT COUNT(*)
+         FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = :table_name
+           AND COLUMN_NAME = :col_name'
+    );
+    $stmt->execute([
+        ':table_name' => $table,
+        ':col_name' => $column,
+    ]);
+    return (int) $stmt->fetchColumn() > 0;
+}
+
+/**
+ * Checks whether an index or constraint name exists on a MySQL table.
+ */
+function dbConstraintOrIndexExists(PDO $pdo, string $table, string $name): bool
+{
+    $stmt = $pdo->prepare(
+        'SELECT COUNT(*)
+         FROM information_schema.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = :table_name
+           AND INDEX_NAME = :idx_name'
+    );
+    $stmt->execute([
+        ':table_name' => $table,
+        ':idx_name' => $name,
+    ]);
+    if ((int) $stmt->fetchColumn() > 0) {
+        return true;
+    }
+
+    $fkStmt = $pdo->prepare(
+        'SELECT COUNT(*)
+         FROM information_schema.TABLE_CONSTRAINTS
+         WHERE CONSTRAINT_SCHEMA = DATABASE()
+           AND TABLE_NAME = :table_name
+           AND CONSTRAINT_NAME = :fk_name'
+    );
+    $fkStmt->execute([
+        ':table_name' => $table,
+        ':fk_name' => $name,
+    ]);
+    return (int) $fkStmt->fetchColumn() > 0;
+}
+
+/**
+ * Idempotently ensures all relational MySQL tables (vehicles, categories, parts,
+ * users, admin_users, password_resets, orders, order_items, payments,
+ * supplier_applications, admin_logs), foreign keys, and performance indexes exist.
+ *
+ * Controlled by server env flags:
+ * - AUTO_INIT_SCHEMA (default true): runs CREATE TABLE IF NOT EXISTS & safe upgrades
+ * - AUTO_SEED_ENABLED (default true): seeds starter rows ONLY when a table is empty
+ */
+function ensureDatabaseSchema(PDO $pdo): void
+{
+    static $initialized = false;
+    if ($initialized) {
         return;
     }
-    $migrated = true;
+    $initialized = true;
+
+    if (!getServerEnvBool('AUTO_INIT_SCHEMA', true)) {
+        return;
+    }
 
     $ddl = [
+        "CREATE TABLE IF NOT EXISTS users (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            full_name VARCHAR(120) NOT NULL,
+            mobile VARCHAR(32) NOT NULL,
+            full_address TEXT NOT NULL,
+            email VARCHAR(191) NOT NULL,
+            password_hash VARCHAR(255) NOT NULL,
+            password_updated_at TIMESTAMP NULL DEFAULT NULL,
+            role ENUM('customer','admin') NOT NULL DEFAULT 'customer',
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uniq_users_email (email),
+            KEY idx_users_mobile (mobile),
+            KEY idx_users_role (role)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
         "CREATE TABLE IF NOT EXISTS admin_users (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             email VARCHAR(191) NOT NULL,
@@ -177,22 +300,183 @@ function ensureAdminSchema(PDO $pdo): void
             PRIMARY KEY (id),
             UNIQUE KEY uniq_admin_users_email (email)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
-        "CREATE TABLE IF NOT EXISTS categories (
+
+        "CREATE TABLE IF NOT EXISTS vehicles (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-            slug VARCHAR(64) NOT NULL,
+            slug VARCHAR(100) NOT NULL,
             name_fa VARCHAR(160) NOT NULL,
             name_tr VARCHAR(160) NOT NULL,
             name_en VARCHAR(160) NOT NULL,
-            image_webp VARCHAR(255) DEFAULT NULL,
-            accent_icon VARCHAR(40) NOT NULL DEFAULT 'engine',
-            sort_order INT UNSIGNED NOT NULL DEFAULT 10,
+            short_name_fa VARCHAR(100) NOT NULL DEFAULT '',
+            short_name_tr VARCHAR(100) NOT NULL DEFAULT '',
+            short_name_en VARCHAR(100) NOT NULL DEFAULT '',
+            year_range VARCHAR(40) NOT NULL DEFAULT '',
+            engine_summary VARCHAR(160) NOT NULL DEFAULT '',
+            image_path VARCHAR(255) DEFAULT NULL,
+            sort_order INT NOT NULL DEFAULT 0,
+            is_active TINYINT(1) NOT NULL DEFAULT 1,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uniq_vehicles_slug (slug),
+            KEY idx_vehicles_active_sort (is_active, sort_order)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS categories (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            slug VARCHAR(120) NOT NULL,
+            name_fa VARCHAR(160) NOT NULL,
+            name_tr VARCHAR(160) NOT NULL,
+            name_en VARCHAR(160) NOT NULL,
+            description_fa TEXT NULL,
+            description_tr TEXT NULL,
+            description_en TEXT NULL,
+            image_path VARCHAR(255) DEFAULT NULL,
+            accent_icon VARCHAR(40) NOT NULL DEFAULT 'timing',
+            sort_order INT NOT NULL DEFAULT 0,
             is_active TINYINT(1) NOT NULL DEFAULT 1,
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
             UNIQUE KEY uniq_categories_slug (slug),
-            KEY idx_categories_sort (is_active, sort_order, id)
+            KEY idx_categories_active_sort (is_active, sort_order)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS password_resets (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            user_id BIGINT UNSIGNED NOT NULL,
+            email VARCHAR(191) NOT NULL,
+            token_hash CHAR(64) NOT NULL,
+            expires_at DATETIME NOT NULL,
+            used_at DATETIME DEFAULT NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uniq_password_resets_token_hash (token_hash),
+            KEY idx_password_resets_email_expires (email, expires_at),
+            KEY idx_password_resets_user_used (user_id, used_at),
+            CONSTRAINT fk_password_resets_user
+              FOREIGN KEY (user_id) REFERENCES users (id)
+              ON DELETE CASCADE ON UPDATE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS parts (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            vehicle_id BIGINT UNSIGNED NULL,
+            category_id BIGINT UNSIGNED NOT NULL,
+            slug VARCHAR(80) NOT NULL,
+            oem_code VARCHAR(64) NOT NULL,
+            cross_ref_codes VARCHAR(255) NOT NULL DEFAULT '',
+            category VARCHAR(120) NOT NULL,
+            renault_model VARCHAR(255) NOT NULL DEFAULT '',
+            engine_codes VARCHAR(255) NOT NULL DEFAULT '',
+            name_fa VARCHAR(220) NOT NULL,
+            name_tr VARCHAR(220) NOT NULL,
+            name_en VARCHAR(220) NOT NULL,
+            description_fa TEXT NOT NULL,
+            description_tr TEXT NOT NULL,
+            description_en TEXT NOT NULL,
+            origin_fa VARCHAR(160) NOT NULL DEFAULT '',
+            origin_tr VARCHAR(160) NOT NULL DEFAULT '',
+            origin_en VARCHAR(160) NOT NULL DEFAULT '',
+            specs_json JSON NOT NULL,
+            price DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+            price_toman BIGINT UNSIGNED DEFAULT NULL,
+            is_call_for_price TINYINT(1) NOT NULL DEFAULT 0,
+            stock_qty INT NOT NULL DEFAULT 0,
+            featured_priority SMALLINT UNSIGNED NOT NULL DEFAULT 100,
+            image_path VARCHAR(255) DEFAULT NULL,
+            svg_diagram_type VARCHAR(32) NOT NULL DEFAULT 'timing',
+            is_featured TINYINT(1) NOT NULL DEFAULT 0,
+            is_active TINYINT(1) NOT NULL DEFAULT 1,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uniq_parts_slug (slug),
+            UNIQUE KEY uniq_parts_oem_code (oem_code),
+            KEY idx_parts_vehicle_id (vehicle_id),
+            KEY idx_parts_category_id (category_id),
+            KEY idx_parts_oem_code (oem_code),
+            KEY idx_parts_active_id (is_active, id),
+            KEY idx_parts_active_featured (is_active, is_featured, featured_priority, created_at, id),
+            KEY idx_parts_active_category (is_active, category, stock_qty, price),
+            KEY idx_parts_renault_model (renault_model),
+            CONSTRAINT fk_parts_vehicle
+              FOREIGN KEY (vehicle_id) REFERENCES vehicles (id)
+              ON DELETE SET NULL ON UPDATE CASCADE,
+            CONSTRAINT fk_parts_category
+              FOREIGN KEY (category_id) REFERENCES categories (id)
+              ON DELETE RESTRICT ON UPDATE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS part_price_history (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            part_id BIGINT UNSIGNED NOT NULL,
+            old_price DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+            new_price DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+            old_price_toman BIGINT UNSIGNED DEFAULT NULL,
+            new_price_toman BIGINT UNSIGNED DEFAULT NULL,
+            changed_by VARCHAR(191) NOT NULL,
+            change_reason VARCHAR(255) NOT NULL DEFAULT '',
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY idx_part_price_history_part_created (part_id, created_at),
+            KEY idx_part_price_history_created (created_at, id),
+            CONSTRAINT fk_part_price_history_part
+              FOREIGN KEY (part_id) REFERENCES parts (id)
+              ON DELETE CASCADE ON UPDATE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS orders (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            order_code VARCHAR(32) NOT NULL,
+            user_id BIGINT UNSIGNED NOT NULL,
+            customer_email VARCHAR(191) NOT NULL,
+            customer_name VARCHAR(120) NOT NULL,
+            customer_mobile VARCHAR(32) NOT NULL,
+            delivery_address TEXT NOT NULL,
+            delivery_method ENUM('standard','express') NOT NULL DEFAULT 'standard',
+            payment_method ENUM('online','cod','bank_transfer') NOT NULL DEFAULT 'online',
+            tracking_code VARCHAR(80) DEFAULT NULL,
+            subtotal DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+            shipping DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+            total DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+            status ENUM('pending','paid','confirmed','preparing','processing','shipped','delivered','cancelled') NOT NULL DEFAULT 'pending',
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uniq_orders_code (order_code),
+            KEY idx_orders_user_created (user_id, created_at),
+            KEY idx_orders_status_created (status, created_at),
+            CONSTRAINT fk_orders_user
+              FOREIGN KEY (user_id) REFERENCES users (id)
+              ON DELETE RESTRICT ON UPDATE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS order_items (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            order_id BIGINT UNSIGNED NOT NULL,
+            part_db_id BIGINT UNSIGNED DEFAULT NULL,
+            part_id VARCHAR(80) NOT NULL,
+            oem_code VARCHAR(64) NOT NULL,
+            title_fa VARCHAR(220) NOT NULL,
+            title_tr VARCHAR(220) NOT NULL,
+            title_en VARCHAR(220) NOT NULL,
+            unit_price DECIMAL(14,2) NOT NULL,
+            line_total DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+            quantity INT UNSIGNED NOT NULL DEFAULT 1,
+            PRIMARY KEY (id),
+            KEY idx_order_items_order (order_id),
+            KEY idx_order_items_part_db (part_db_id),
+            KEY idx_order_items_part (part_id),
+            CONSTRAINT fk_order_items_order
+              FOREIGN KEY (order_id) REFERENCES orders (id)
+              ON DELETE CASCADE ON UPDATE CASCADE,
+            CONSTRAINT fk_order_items_part_db
+              FOREIGN KEY (part_db_id) REFERENCES parts (id)
+              ON DELETE RESTRICT ON UPDATE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
         "CREATE TABLE IF NOT EXISTS payments (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             order_id BIGINT UNSIGNED NOT NULL,
@@ -200,7 +484,7 @@ function ensureAdminSchema(PDO $pdo): void
             reference_code VARCHAR(64) NOT NULL,
             tracking_code VARCHAR(80) NOT NULL DEFAULT '',
             amount_toman BIGINT UNSIGNED NOT NULL DEFAULT 0,
-            amount_usd DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            amount_usd DECIMAL(14,2) NOT NULL DEFAULT 0.00,
             payment_method ENUM('online_gateway','card_to_card','cod') NOT NULL DEFAULT 'online_gateway',
             receipt_url VARCHAR(255) DEFAULT NULL,
             payer_name VARCHAR(120) NOT NULL DEFAULT '',
@@ -215,8 +499,31 @@ function ensureAdminSchema(PDO $pdo): void
             PRIMARY KEY (id),
             UNIQUE KEY uniq_payments_reference (reference_code),
             KEY idx_payments_order (order_id),
-            KEY idx_payments_status_created (status, created_at)
+            KEY idx_payments_status_created (status, created_at),
+            CONSTRAINT fk_payments_order
+              FOREIGN KEY (order_id) REFERENCES orders (id)
+              ON DELETE CASCADE ON UPDATE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
+        "CREATE TABLE IF NOT EXISTS supplier_applications (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            reference_code VARCHAR(32) NOT NULL,
+            company_name VARCHAR(160) NOT NULL,
+            contact_person VARCHAR(120) NOT NULL,
+            mobile VARCHAR(32) NOT NULL,
+            email VARCHAR(191) NOT NULL,
+            city VARCHAR(100) NOT NULL,
+            part_categories VARCHAR(255) NOT NULL,
+            notes TEXT NOT NULL,
+            status ENUM('pending','reviewed','approved','rejected') NOT NULL DEFAULT 'pending',
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            UNIQUE KEY uniq_supplier_reference (reference_code),
+            KEY idx_supplier_status_created (status, created_at, id),
+            KEY idx_supplier_created_id (created_at, id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
         "CREATE TABLE IF NOT EXISTS admin_logs (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             admin_email VARCHAR(191) NOT NULL,
@@ -236,58 +543,304 @@ function ensureAdminSchema(PDO $pdo): void
         try {
             $pdo->exec($sql);
         } catch (Throwable $e) {
-            error_log('[RENOARMAN ensureAdminSchema] ' . $e->getMessage());
+            error_log('[RENOARMAN ensureDatabaseSchema DDL] ' . $e->getMessage());
         }
     }
 
-    // Best-effort non-destructive column upgrades for pre-existing tables
-    $alterStatements = [
-        "ALTER TABLE users ADD COLUMN password_updated_at TIMESTAMP NULL DEFAULT NULL AFTER password_hash",
-        "ALTER TABLE parts MODIFY COLUMN category VARCHAR(64) NOT NULL",
-        "ALTER TABLE parts ADD COLUMN is_call_for_price TINYINT(1) NOT NULL DEFAULT 0 AFTER price_toman",
-        "ALTER TABLE orders ADD COLUMN tracking_code VARCHAR(80) DEFAULT NULL AFTER payment_method",
-        "ALTER TABLE orders MODIFY COLUMN status ENUM('pending','paid','confirmed','preparing','processing','shipped','delivered','cancelled') NOT NULL DEFAULT 'pending'",
-    ];
-    foreach ($alterStatements as $alterSql) {
-        try {
-            $pdo->exec($alterSql);
-        } catch (Throwable $e) {
-            // Ignore duplicate column / already-migrated notices
-        }
-    }
-
-    // Seed default 7 categories only when categories table is empty
+    // Non-destructive upgrade migrations for pre-existing deployments
     try {
-        $catCount = (int) $pdo->query('SELECT COUNT(*) FROM categories')->fetchColumn();
+        if (!dbColumnExists($pdo, 'users', 'password_updated_at')) {
+            $pdo->exec('ALTER TABLE users ADD COLUMN password_updated_at TIMESTAMP NULL DEFAULT NULL AFTER password_hash');
+        }
+        if (!dbColumnExists($pdo, 'orders', 'tracking_code')) {
+            $pdo->exec('ALTER TABLE orders ADD COLUMN tracking_code VARCHAR(80) DEFAULT NULL AFTER payment_method');
+        }
+        $pdo->exec("ALTER TABLE orders MODIFY COLUMN status ENUM('pending','paid','confirmed','preparing','processing','shipped','delivered','cancelled') NOT NULL DEFAULT 'pending'");
+
+        // Ensure vehicles table columns and active/sort index exist on upgraded deployments
+        if (!dbColumnExists($pdo, 'vehicles', 'year_range')) {
+            $pdo->exec("ALTER TABLE vehicles ADD COLUMN year_range VARCHAR(40) NOT NULL DEFAULT '' AFTER short_name_en");
+        }
+        if (!dbColumnExists($pdo, 'vehicles', 'image_path')) {
+            $pdo->exec('ALTER TABLE vehicles ADD COLUMN image_path VARCHAR(255) DEFAULT NULL AFTER engine_summary');
+        }
+        if (!dbConstraintOrIndexExists($pdo, 'vehicles', 'idx_vehicles_active_sort')) {
+            $pdo->exec('ALTER TABLE vehicles ADD KEY idx_vehicles_active_sort (is_active, sort_order)');
+        }
+
+        // Migrate legacy categories columns cleanly
+        if (dbColumnExists($pdo, 'categories', 'image_webp') && !dbColumnExists($pdo, 'categories', 'image_path')) {
+            $pdo->exec('ALTER TABLE categories CHANGE COLUMN image_webp image_path VARCHAR(255) DEFAULT NULL');
+        }
+        if (!dbColumnExists($pdo, 'categories', 'description_fa')) {
+            $pdo->exec('ALTER TABLE categories ADD COLUMN description_fa TEXT NULL AFTER name_en');
+        }
+        if (!dbColumnExists($pdo, 'categories', 'description_tr')) {
+            $pdo->exec('ALTER TABLE categories ADD COLUMN description_tr TEXT NULL AFTER description_fa');
+        }
+        if (!dbColumnExists($pdo, 'categories', 'description_en')) {
+            $pdo->exec('ALTER TABLE categories ADD COLUMN description_en TEXT NULL AFTER description_tr');
+        }
+        $pdo->exec('ALTER TABLE categories MODIFY COLUMN slug VARCHAR(120) NOT NULL');
+        if (!dbConstraintOrIndexExists($pdo, 'categories', 'idx_categories_active_sort')) {
+            $pdo->exec('ALTER TABLE categories ADD KEY idx_categories_active_sort (is_active, sort_order)');
+        }
+
+        // Migrate legacy parts columns cleanly
+        if (dbColumnExists($pdo, 'parts', 'desc_fa') && !dbColumnExists($pdo, 'parts', 'description_fa')) {
+            $pdo->exec('ALTER TABLE parts CHANGE COLUMN desc_fa description_fa TEXT NOT NULL');
+        }
+        if (dbColumnExists($pdo, 'parts', 'desc_tr') && !dbColumnExists($pdo, 'parts', 'description_tr')) {
+            $pdo->exec('ALTER TABLE parts CHANGE COLUMN desc_tr description_tr TEXT NOT NULL');
+        }
+        if (dbColumnExists($pdo, 'parts', 'desc_en') && !dbColumnExists($pdo, 'parts', 'description_en')) {
+            $pdo->exec('ALTER TABLE parts CHANGE COLUMN desc_en description_en TEXT NOT NULL');
+        }
+        if (dbColumnExists($pdo, 'parts', 'stock') && !dbColumnExists($pdo, 'parts', 'stock_qty')) {
+            $pdo->exec('ALTER TABLE parts CHANGE COLUMN stock stock_qty INT NOT NULL DEFAULT 0');
+        }
+        if (dbColumnExists($pdo, 'parts', 'image_webp') && !dbColumnExists($pdo, 'parts', 'image_path')) {
+            $pdo->exec('ALTER TABLE parts CHANGE COLUMN image_webp image_path VARCHAR(255) DEFAULT NULL');
+        }
+        if (!dbColumnExists($pdo, 'parts', 'is_call_for_price')) {
+            $pdo->exec('ALTER TABLE parts ADD COLUMN is_call_for_price TINYINT(1) NOT NULL DEFAULT 0 AFTER price_toman');
+        }
+        if (!dbColumnExists($pdo, 'parts', 'is_featured')) {
+            $pdo->exec('ALTER TABLE parts ADD COLUMN is_featured TINYINT(1) NOT NULL DEFAULT 0 AFTER svg_diagram_type');
+        }
+        if (!dbColumnExists($pdo, 'parts', 'vehicle_id')) {
+            $pdo->exec('ALTER TABLE parts ADD COLUMN vehicle_id BIGINT UNSIGNED NULL AFTER id');
+        }
+        if (!dbColumnExists($pdo, 'parts', 'category_id')) {
+            $pdo->exec('ALTER TABLE parts ADD COLUMN category_id BIGINT UNSIGNED NULL AFTER vehicle_id');
+        }
+        $pdo->exec('ALTER TABLE parts MODIFY COLUMN category VARCHAR(120) NOT NULL');
+        $pdo->exec('ALTER TABLE parts MODIFY COLUMN price DECIMAL(14,2) NOT NULL DEFAULT 0.00');
+    } catch (Throwable $e) {
+        error_log('[RENOARMAN ensureDatabaseSchema migrate] ' . $e->getMessage());
+    }
+
+    // Seed empty tables only when AUTO_SEED_ENABLED is true (never overwrites existing data)
+    if (getServerEnvBool('AUTO_SEED_ENABLED', true)) {
+        seedInitialCatalogIfEmpty($pdo);
+    }
+
+    // Backfill relational foreign keys & ensure indexes exist on upgraded databases
+    try {
+        $pdo->exec(
+            "UPDATE parts p
+             INNER JOIN categories c ON c.slug = p.category
+             SET p.category_id = c.id
+             WHERE p.category_id IS NULL OR p.category_id = 0"
+        );
+        $pdo->exec(
+            "UPDATE parts p
+             INNER JOIN vehicles v ON v.slug = SUBSTRING_INDEX(p.renault_model, ',', 1)
+             SET p.vehicle_id = v.id
+             WHERE p.vehicle_id IS NULL AND p.renault_model <> ''"
+        );
+
+        // Ensure fallback category_id if any legacy orphan exists
+        $orphanCount = (int) $pdo->query('SELECT COUNT(*) FROM parts WHERE category_id IS NULL OR category_id = 0')->fetchColumn();
+        if ($orphanCount > 0) {
+            $firstCatId = (int) $pdo->query('SELECT id FROM categories ORDER BY sort_order ASC, id ASC LIMIT 1')->fetchColumn();
+            if ($firstCatId > 0) {
+                $fixStmt = $pdo->prepare('UPDATE parts SET category_id = :cid WHERE category_id IS NULL OR category_id = 0');
+                $fixStmt->bindValue(':cid', $firstCatId, PDO::PARAM_INT);
+                $fixStmt->execute();
+            }
+        }
+
+        if (!dbConstraintOrIndexExists($pdo, 'parts', 'idx_parts_vehicle_id')) {
+            $pdo->exec('ALTER TABLE parts ADD KEY idx_parts_vehicle_id (vehicle_id)');
+        }
+        if (!dbConstraintOrIndexExists($pdo, 'parts', 'idx_parts_category_id')) {
+            $pdo->exec('ALTER TABLE parts ADD KEY idx_parts_category_id (category_id)');
+        }
+        if (!dbConstraintOrIndexExists($pdo, 'parts', 'idx_parts_oem_code')) {
+            $pdo->exec('ALTER TABLE parts ADD KEY idx_parts_oem_code (oem_code)');
+        }
+        if (!dbConstraintOrIndexExists($pdo, 'parts', 'idx_parts_active_id')) {
+            $pdo->exec('ALTER TABLE parts ADD KEY idx_parts_active_id (is_active, id)');
+        }
+        if (!dbConstraintOrIndexExists($pdo, 'parts', 'fk_parts_vehicle')) {
+            $pdo->exec('ALTER TABLE parts ADD CONSTRAINT fk_parts_vehicle FOREIGN KEY (vehicle_id) REFERENCES vehicles (id) ON DELETE SET NULL ON UPDATE CASCADE');
+        }
+        if (!dbConstraintOrIndexExists($pdo, 'parts', 'fk_parts_category')) {
+            $pdo->exec('ALTER TABLE parts MODIFY COLUMN category_id BIGINT UNSIGNED NOT NULL');
+            $pdo->exec('ALTER TABLE parts ADD CONSTRAINT fk_parts_category FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE RESTRICT ON UPDATE CASCADE');
+        }
+    } catch (Throwable $e) {
+        error_log('[RENOARMAN ensureDatabaseSchema fk] ' . $e->getMessage());
+    }
+}
+
+/**
+ * Seeds vehicles, categories, and starter parts ONLY when each respective table
+ * is completely empty so live admin edits and deletions are never overwritten.
+ */
+function seedInitialCatalogIfEmpty(PDO $pdo): void
+{
+    try {
+        runInTransaction($pdo, static function (PDO $tx): void {
+            $vehicleCount = (int) $tx->query('SELECT COUNT(*) FROM vehicles')->fetchColumn();
+            if ($vehicleCount === 0) {
+                $vStmt = $tx->prepare(
+                'INSERT IGNORE INTO vehicles (
+                    slug, name_fa, name_tr, name_en, short_name_fa, short_name_tr, short_name_en,
+                    year_range, engine_summary, image_path, sort_order, is_active
+                 ) VALUES (
+                    :slug, :name_fa, :name_tr, :name_en, :short_fa, :short_tr, :short_en,
+                    :years, :engine, :img, :sort, 1
+                 )'
+            );
+            $vehicles = [
+                ['l90', 'لوازم یدکی رنو ال 90', 'Renault L90 Yedek Parça', 'Renault L90 Spare Parts', 'رنو ال 90', 'Renault L90', 'Renault L90', '2007–2024', 'K4M 1.6 16V · JH3 / DP2', '/assets/renault/car_renault_l90.webp', 1],
+                ['sandero', 'لوازم یدکی رنو ساندرو', 'Renault Sandero Yedek Parça', 'Renault Sandero Spare Parts', 'رنو ساندرو', 'Renault Sandero', 'Renault Sandero', '2015–2025', 'K4M 1.6 16V · H4M · DP2', '/assets/renault/car_renault_sandero.webp', 2],
+                ['megane', 'لوازم یدکی رنو مگان', 'Renault Megane Yedek Parça', 'Renault Megane Spare Parts', 'رنو مگان', 'Renault Megane', 'Renault Megane', '2006–2025', 'K4M 1.6 · F4R 2.0 16V', '/assets/renault/car_renault_megane.webp', 3],
+                ['stepway', 'لوازم یدکی رنو استپوی', 'Renault Sandero Stepway Yedek Parça', 'Renault Stepway Spare Parts', 'رنو استپوی', 'Renault Stepway', 'Renault Stepway', '2016–2025', 'K4M 1.6 16V · AL4 / JH3', '/assets/renault/car_renault_stepway.webp', 4],
+                ['talisman', 'لوازم یدکی رنو تالیسمان', 'Renault Talisman Yedek Parça', 'Renault Talisman Spare Parts', 'رنو تالیسمان', 'Renault Talisman', 'Renault Talisman', '2016–2024', 'M5Mt 1.6 TCe · 7DCT300', '/assets/renault/car_renault_talisman.webp', 5],
+                ['duster', 'لوازم یدکی رنو داستر', 'Renault Duster Yedek Parça', 'Renault Duster Spare Parts', 'رنو داستر', 'Renault Duster', 'Renault Duster', '2012–2025', 'F4R 2.0 4WD · K4M 1.6', '/assets/renault/car_renault_duster.webp', 6],
+                ['koleos', 'لوازم یدکی رنو کولئوس', 'Renault Koleos Yedek Parça', 'Renault Koleos Spare Parts', 'رنو کولئوس', 'Renault Koleos', 'Renault Koleos', '2014–2025', '2TR 2.5L 16V · X-Tronic', '/assets/renault/car_renault_koleos.webp', 7],
+                ['symbol', 'لوازم یدکی رنو سیمبل', 'Renault Symbol Yedek Parça', 'Renault Symbol Spare Parts', 'رنو سیمبل', 'Renault Symbol', 'Renault Symbol', '2013–2024', 'K4M 1.6 16V · 1.5 dCi', '/assets/renault/car_renault_symbol.webp', 8],
+                ['fluence', 'لوازم یدکی رنو فلوئنس', 'Renault Fluence Yedek Parça', 'Renault Fluence Spare Parts', 'رنو فلوئنس', 'Renault Fluence', 'Renault Fluence', '2010–2022', 'M4R 2.0 16V · CVT / MT', '/assets/renault/car_renault_fluence.webp', 9],
+                ['safrane', 'لوازم یدکی رنو سفران', 'Renault Safrane Yedek Parça', 'Renault Safrane Spare Parts', 'رنو سفران', 'Renault Safrane', 'Renault Safrane', '2009–2018', '2ZV 2.5 V6 · M4R 2.0', '/assets/renault/car_renault_safrane.webp', 10],
+                ['scala', 'لوازم یدکی رنو اسکالا', 'Renault Scala Yedek Parça', 'Renault Scala Spare Parts', 'رنو اسکالا', 'Renault Scala', 'Renault Scala', '2013–2019', 'M4R 2.0 16V · K4M 1.6', '/assets/renault/car_renault_scala.webp', 11],
+                ['captur', 'لوازم یدکی رنو کپچر', 'Renault Captur Yedek Parça', 'Renault Captur Spare Parts', 'رنو کپچر', 'Renault Captur', 'Renault Captur', '2015–2025', 'H5Ft 1.2 TCe · DC4 EDC', '/assets/renault/car_renault_captur.webp', 12],
+            ];
+            foreach ($vehicles as $row) {
+                $vStmt->execute([
+                    ':slug' => $row[0],
+                    ':name_fa' => $row[1],
+                    ':name_tr' => $row[2],
+                    ':name_en' => $row[3],
+                    ':short_fa' => $row[4],
+                    ':short_tr' => $row[5],
+                    ':short_en' => $row[6],
+                    ':years' => $row[7],
+                    ':engine' => $row[8],
+                    ':img' => $row[9],
+                    ':sort' => $row[10],
+                ]);
+            }
+        }
+
+        $catCount = (int) $tx->query('SELECT COUNT(*) FROM categories')->fetchColumn();
         if ($catCount === 0) {
-            $seedStmt = $pdo->prepare(
-                'INSERT IGNORE INTO categories (slug, name_fa, name_tr, name_en, image_webp, accent_icon, sort_order, is_active)
-                 VALUES (:slug, :fa, :tr, :en, :img, :icon, :sort, 1)'
+            $cStmt = $tx->prepare(
+                'INSERT IGNORE INTO categories (
+                    slug, name_fa, name_tr, name_en, description_fa, description_tr, description_en,
+                    image_path, accent_icon, sort_order, is_active
+                 ) VALUES (
+                    :slug, :fa, :tr, :en, :dfa, :dtr, :den, :img, :icon, :sort, 1
+                 )'
             );
             $defaults = [
-                ['filters', 'سیستم تهویه', 'Klima ve Filtreler', 'HVAC & Filters', '/assets/renault/cat_cooling.webp', 'filters', 1],
-                ['transmission', 'گیربکس', 'Şanzıman', 'Gearbox', '/assets/renault/cat_gearbox.webp', 'clutch', 2],
-                ['body', 'بدنه و کابین', 'Kaporta ve Kabin', 'Body & Cabin', '/assets/renault/cat_body.webp', 'radiator', 3],
-                ['engine', 'موتوری', 'Motor Parçaları', 'Engine Parts', '/assets/renault/cat_engine.webp', 'timing', 4],
-                ['ignition', 'برقی', 'Elektrik ve Ateşleme', 'Electrical', '/assets/renault/cat_electrical.webp', 'ignition', 5],
-                ['suspension', 'جلوبندی', 'Ön Takım', 'Suspension', '/assets/renault/cat_suspension.webp', 'suspension', 6],
-                ['brakes', 'سیستم ترمز', 'Fren Sistemi', 'Brake System', '/assets/renault/cat_brakes.webp', 'brakes', 7],
+                ['filters', 'سیستم تهویه', 'Klima ve Filtreler', 'HVAC & Filters', 'فیلتر روغن، فیلتر هوا، فیلتر کابین و قطعات تهویه مطبوع اصلی رنو', 'Orijinal Renault yağ, hava, polen filtreleri ve klima parçaları', 'Genuine Renault oil, air, cabin filters and climate control components', '/assets/renault/cat_cooling.webp', 'filters', 1],
+                ['transmission', 'گیربکس', 'Şanzıman', 'Gearbox', 'کیت کلاچ، گیربکس اتوماتیک EDC، بلبرینگ و قطعات انتقال قدرت', 'EDC çift kavrama seti, baskı balata ve şanzıman aktarma parçaları', 'EDC dual-clutch packs, clutch kits, actuators and drivetrain components', '/assets/renault/cat_gearbox.webp', 'clutch', 2],
+                ['body', 'بدنه و کابین', 'Kaporta ve Kabin', 'Body & Cabin', 'چراغ جلو، آینه بغل، سپر، جلوپنجره و تزئینات بدنه اصلی رنو', 'Orijinal far, yan ayna, tampon ve kaporta trim parçaları', 'Headlamps, power mirrors, bumpers and exterior cabin trims', '/assets/renault/cat_body.webp', 'radiator', 3],
+                ['engine', 'موتوری', 'Motor Parçaları', 'Engine Parts', 'کیت تسمه تایم، واترپمپ، واشر سرسیلندر و قطعات داخلی موتور K4M و F4R', 'Triger seti, devirdaim, conta ve K4M/F4R motor mekanik parçaları', 'Timing belt kits, water pumps, gaskets and core Renault engine components', '/assets/renault/cat_engine.webp', 'timing', 4],
+                ['ignition', 'برقی', 'Elektrik ve Ateşleme', 'Electrical', 'شمع ایریدیوم، کوئل، سنسورها، دینام و قطعات الکترونیکی خودروهای رنو', 'İridyum buji, ateşleme bobini, sensörler ve elektrik aksamı', 'Laser iridium spark plugs, ignition coils, sensors and alternators', '/assets/renault/cat_electrical.webp', 'ignition', 5],
+                ['suspension', 'جلوبندی', 'Ön Takım', 'Suspension', 'کمک‌فنر، طبق، سیبک، میل موجگیر و قطعات سیستم تعلیق و فرمان', 'Gazlı amortisör, salıncak, rotil ve süspansiyon ön takım parçaları', 'Gas shock absorbers, control arms, ball joints and steering linkage', '/assets/renault/cat_suspension.webp', 'suspension', 6],
+                ['brakes', 'سیستم ترمز', 'Fren Sistemi', 'Brake System', 'دیسک ترمز، لنت جلو و عقب، بوستر و قطعات ایمنی ترمز اصلی رنو', 'Havalandırmalı fren diski, ön/arka balata ve fren hidrolik parçaları', 'Ventilated brake rotors, ceramic brake pads and hydraulic safety parts', '/assets/renault/cat_brakes.webp', 'brakes', 7],
             ];
             foreach ($defaults as $row) {
-                $seedStmt->execute([
+                $cStmt->execute([
                     ':slug' => $row[0],
                     ':fa' => $row[1],
                     ':tr' => $row[2],
                     ':en' => $row[3],
-                    ':img' => $row[4],
-                    ':icon' => $row[5],
-                    ':sort' => $row[6],
+                    ':dfa' => $row[4],
+                    ':dtr' => $row[5],
+                    ':den' => $row[6],
+                    ':img' => $row[7],
+                    ':icon' => $row[8],
+                    ':sort' => $row[9],
                 ]);
             }
         }
+
+        $partCount = (int) $tx->query('SELECT COUNT(*) FROM parts')->fetchColumn();
+        if ($partCount === 0) {
+            $vMap = [];
+            foreach ($tx->query('SELECT id, slug FROM vehicles')->fetchAll() as $vRow) {
+                $vMap[(string) $vRow['slug']] = (int) $vRow['id'];
+            }
+            $cMap = [];
+            foreach ($tx->query('SELECT id, slug FROM categories')->fetchAll() as $cRow) {
+                $cMap[(string) $cRow['slug']] = (int) $cRow['id'];
+            }
+            $fallbackCatId = !empty($cMap) ? (int) reset($cMap) : 0;
+
+            if ($fallbackCatId > 0) {
+                $pStmt = $tx->prepare(
+                    'INSERT IGNORE INTO parts (
+                        vehicle_id, category_id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
+                        name_fa, name_tr, name_en, description_fa, description_tr, description_en,
+                        origin_fa, origin_tr, origin_en, specs_json, price, price_toman,
+                        is_call_for_price, stock_qty, featured_priority, image_path, svg_diagram_type, is_featured, is_active
+                     ) VALUES (
+                        :vehicle_id, :category_id, :slug, :oem_code, :xref, :category, :models, :engines,
+                        :name_fa, :name_tr, :name_en, :desc_fa, :desc_tr, :desc_en,
+                        :origin_fa, :origin_tr, :origin_en, :specs_json, :price, :price_toman,
+                        0, :stock_qty, :priority, :image_path, :diagram, 1, 1
+                     )'
+                );
+
+                $starterParts = [
+                    ['megane', 'ignition', 'ren-8200568671', '8200568671', '7700875000,2244800Q0A,224018760R', 'megane,l90,sandero,stepway,symbol,duster,fluence,scala', 'K4M 1.6 16V,F4R 2.0 16V,M4R 2.0 16V', 'شمع رنو مگان', 'Renault Megane Orijinal İridyum Ateşleme Bujisi', 'Genuine Renault Megane Laser Iridium Spark Plug', 'شمع ایریدیوم سوزنی و کوئل جرقه‌زنی دقیق فابریک موتور K4M و F4R رنو مگان، ال ۹۰، ساندرو، استپوی و سیمبل.', 'Yüksek ısıya dayanıklı orijinal lazer iridyum Renault Megane ateşleme bujisi.', 'High-output laser iridium spark plug engineered for Renault Megane, L90, Sandero, Stepway, and Symbol engines.', 'اصلی فرانسه (Renault / NGK OEM)', 'Orijinal Fransa (Mais / NGK)', 'Made in France (Renault / NGK OEM)', '[{"label":{"fa":"فاصله دهانه شمع","tr":"Buji Tırnak Aralığı","en":"Electrode Gap"},"value":"0.9 mm Iridium-Platinum"}]', '24.00', 850000, 38, 190, '/assets/renault/prod_megane_sparkplug.webp', 'ignition'],
+                    ['megane', 'body', 'ren-963010191r', '963010191R', '963020183R,7701477251', 'megane,fluence,scala,symbol,safrane', 'K4M 1.6 16V,F4R 2.0 16V', 'آینه بغل مگان', 'Renault Megane Elektrikli Isıtmalı Yan Ayna Komple', 'Renault Megane Heated Power Side Wing Mirror Assembly', 'آینه بغل کامل برقی رنو مگان، فلوئنس و اسکالا با گرم‌کن شیشه ضدبخار و سنسور دمای محیط.', 'Elektrikli ayarlanabilir, ısıtmalı camlı orijinal Renault Megane komple yan ayna.', 'Complete electric side mirror assembly for Renault Megane, Fluence, and Scala featuring heated glass.', 'اصلی فرانسه / ترکیه (Renault Mais)', 'Orijinal Mais Üretimi', 'Renault Mais OEM Genuine', '[{"label":{"fa":"مکانیزم تنظیم","tr":"Ayar Mekanizması","en":"Adjustment"},"value":"Electric Motor + Heated Glass"}]', '68.00', 2900000, 16, 180, '/assets/renault/prod_megane_mirror.webp', 'alternator'],
+                    ['sandero', 'filters', 'ren-152089599r', '152089599R', '8200768913,165467674R', 'sandero,stepway,l90,symbol,megane,duster,captur,koleos', 'K4M 1.6 16V,H4M 1.6 SCe', 'فیلتر روغن ساندرو', 'Renault Sandero / Stepway Orijinal Çekvalfli Yağ Filtresi', 'Genuine Renault Sandero & Stepway Spin-On Oil Filter', 'فیلتر روغن سوپاپ‌دار اصلی رنو ساندرو، استپوی، ال ۹۰ و سیمبل ساخت Purflux فرانسه.', 'Çekvalfli orijinal Purflux / Mais yağ filtresi; Sandero, Stepway ve L90 motorlar için.', 'Anti-drainback genuine Purflux spin-on oil filter for Renault Sandero, Stepway, L90, and Megane.', 'اصلی فرانسه (Purflux / Renault OEM)', 'Fransa Orijinal (Purflux / Mais)', 'Made in France (Purflux OEM)', '[{"label":{"fa":"رزوه فیلتر روغن","tr":"Yağ Filtresi Diş","en":"Thread"},"value":"M20 x 1.5"}]', '46.00', 470000, 64, 170, '/assets/renault/prod_sandero_filter.webp', 'filters'],
+                    ['l90', 'brakes', 'ren-402060010r', '402060010R', '410607115R,402064151R', 'l90,sandero,stepway,symbol,megane,talisman,koleos,safrane', 'K4M 1.6 16V,M5Mt 1.6 TCe', 'دیسک ترمز ال ۹۰', 'Renault L90 / Symbol Ön Havalandırmalı Fren Diski', 'Ventilated Front Brake Rotor Disc (Renault L90 & Sandero)', 'دیسک ترمز جلو خنک‌شونده آلیاژ کربن بالا ضد تاب‌برداشتن مخصوص رنو ال ۹۰ و ساندرو.', 'Yüksek karbonlu çift katmanlı orijinal Renault ön havalandırmalı fren diski.', 'High-carbon ventilated front brake rotor disc engineered for zero thermal warping.', 'اصلی فرانسه (Renault Genuine)', 'Avrupa OEM (Mais Spec)', 'EU OEM Spec (France / Spain)', '[{"label":{"fa":"قطر دیسک","tr":"Disk Çapı","en":"Rotor Diameter"},"value":"280–296 mm Ventilated"}]', '164.00', 2800000, 24, 160, '/assets/renault/prod_l90_disc.webp', 'brakes'],
+                    ['l90', 'suspension', 'ren-543020058r', '543020058R', '543024726R,8200811407', 'l90,sandero,stepway,duster,symbol,koleos,captur', 'K4M 1.6 16V,F4R 2.0 16V', 'کمک فنر جلو ال ۹۰', 'Renault L90 / Stepway & Duster Gazlı Ön Amortisör', 'Front Gas-Pressurized Shock Absorber Strut (L90 & Duster)', 'کمک‌فنر جلو گازی-روغنی فشار قوی اصلی تندر ۹۰، ساندرو، استپوی و داستر.', 'Ağır yol koşullarına dayanıklı gazlı ön amortisör; L90, Stepway ve Duster uyumlu.', 'Heavy-duty nitrogen gas-charged twin-tube front shock absorber strut.', 'اصلی فرانسه / رومانی (Renault OEM)', 'Orijinal Mais / Monroe OEM', 'Renault OEM Genuine', '[{"label":{"fa":"نوع عملکرد","tr":"Amortisör Tipi","en":"Damping"},"value":"Twin-Tube Gas Pressurized"}]', '129.00', 3200000, 19, 150, '/assets/renault/prod_l90_shock.webp', 'suspension'],
+                    ['megane', 'body', 'ren-260109807r', '260109807R', '260605636R,7701063218', 'megane,talisman,fluence,safrane,scala,koleos,captur', 'K4M 1.6 16V,F4R 2.0 16V', 'چراغ جلو رنو مگان', 'Renault Megane Mercekli Komple Ön Far Lambası', 'Renault Megane Projector Headlamp Assembly (OEM Valeo)', 'چراغ جلو کامل لنزدار فابریک رنو مگان و فلوئنس با طلق پلی‌کربنات ضد زردشدگی.', 'UV korumalı polikarbonat camlı orijinal Valeo Renault Megane ön far.', 'Genuine Valeo optical projector headlight assembly with UV-coated polycarbonate lens.', 'اصلی فرانسه (Valeo Original)', 'Fransa Orijinal (Valeo / Mais)', 'Made in France (Valeo OEM)', '[{"label":{"fa":"سیستم اپتیکال","tr":"Optik Sistem","en":"Optics"},"value":"Ellipsoidal Projector + LED DRL"}]', '112.00', 4500000, 14, 140, '/assets/renault/prod_megane_headlight.webp', 'alternator'],
+                    ['l90', 'engine', 'ren-130c17529r', '130C17529R', '7701477023,130C13191R', 'l90,sandero,stepway,megane,duster,symbol,fluence,scala', 'K4M 1.6 16V,F4R 2.0 16V', 'کیت کامل تسمه تایم و واترپمپ اصلی رنو', 'Orijinal Renault Triger Kayışı ve Devirdaim Pompası Seti', 'Genuine Renault OEM Timing Belt & Water Pump Kit', 'شامل تسمه تایم ۱۳۲ دندانه تفلون، هرزگردهای فولادی و واترپمپ اصلی موتور K4M.', '132 dişli güçlendirilmiş triger kayışı ve K4M motor uyumlu orijinal su pompası seti.', 'Includes 132-tooth reinforced PTFE timing belt, tensioner pulleys, and water pump.', 'اصلی فرانسه (Renault Genuine Parts)', 'Fransa Üretimi (Mais Orijinal)', 'Made in France (Renault Genuine)', '[{"label":{"fa":"تعداد دندانه","tr":"Diş Sayısı","en":"Teeth"},"value":"132 Teeth / 27.0 mm"}]', '138.00', 3850000, 24, 130, '/assets/renault/prod_timing_belt.webp', 'timing'],
+                    ['talisman', 'transmission', 'ren-302057505r', '302057505R', '7701479062,306206219R', 'talisman,captur,megane,koleos,fluence,safrane,scala', 'DC4 6DCT250 EDC,DW5 7DCT300 EDC', 'کیت کلاچ دوبل و گیربکس اتوماتیک EDC رنو', 'Renault EDC Otomatik Şanzıman Çift Kavrama ve Rulman Seti', 'EDC Dual-Clutch Pack & Transmission Actuator Kit', 'مجموعه کلاچ خشک دوبل ۶ و ۷ سرعته اتوماتیک گیربکس تالیسمان، کپچر، مگان و کولئوس.', 'EDC 6 ve 7 ileri çift kavramalı şanzımanlar için komple kavrama seti.', 'Complete dry dual-clutch drum assembly with engagement forks and actuator bearings.', 'اصلی آلمان / فرانسه (LuK / Renault OEM)', 'Almanya Üretimi (LuK / Mais)', 'Made in Germany (LuK / Renault OEM)', '[{"label":{"fa":"سازگاری گیربکس","tr":"Uyumlu Şanzıman","en":"Transmission"},"value":"Renault EDC DC4 / DW5"}]', '495.00', 18900000, 9, 120, '/assets/renault/prod_edc_clutch.webp', 'clutch'],
+                    ['l90', 'filters', 'ren-214100063r', '214100063R', '8200735039,214104318R', 'l90,sandero,stepway,duster,symbol,talisman,koleos,fluence,safrane,scala,captur', 'K4M 1.6 16V,F4R 2.0 16V', 'پنل کنترل تهویه و رادیاتور کولر اصلی رنو', 'Renault Dijital Klima Kontrol Paneli ve Soğutma Radyatörü', 'Renault Digital Climate Control A/C Module & Condenser', 'مجموعه پنل دیجیتال سیستم تهویه مطبوع و رادیاتور خنک‌کننده آلومینیومی فابریک رنو.', 'Sıcak iklim koşulları için güçlendirilmiş dijital klima kontrol ünitesi ve radyatör.', 'OEM digital climate control unit and high-efficiency brazed aluminum A/C condenser.', 'اصلی فرانسه / ترکیه (Valeo OEM)', 'Bursa Valeo / Mais Orijinal', 'Made in France / Turkey (Valeo OEM)', '[{"label":{"fa":"استاندارد گاز مبرد","tr":"Soğutucu Gaz","en":"Refrigerant"},"value":"R134a / R1234yf"}]', '98.00', 3450000, 22, 110, '/assets/renault/prod_ac_radiator.webp', 'radiator'],
+                ];
+
+                foreach ($starterParts as $sp) {
+                    $pStmt->execute([
+                        ':vehicle_id' => $vMap[$sp[0]] ?? null,
+                        ':category_id' => $cMap[$sp[1]] ?? $fallbackCatId,
+                        ':slug' => $sp[2],
+                        ':oem_code' => $sp[3],
+                        ':xref' => $sp[4],
+                        ':category' => $sp[1],
+                        ':models' => $sp[5],
+                        ':engines' => $sp[6],
+                        ':name_fa' => $sp[7],
+                        ':name_tr' => $sp[8],
+                        ':name_en' => $sp[9],
+                        ':desc_fa' => $sp[10],
+                        ':desc_tr' => $sp[11],
+                        ':desc_en' => $sp[12],
+                        ':origin_fa' => $sp[13],
+                        ':origin_tr' => $sp[14],
+                        ':origin_en' => $sp[15],
+                        ':specs_json' => $sp[16],
+                        ':price' => $sp[17],
+                        ':price_toman' => $sp[18],
+                        ':stock_qty' => $sp[19],
+                        ':priority' => $sp[20],
+                        ':image_path' => $sp[21],
+                        ':diagram' => $sp[22],
+                    ]);
+                }
+            }
+        }
+        });
     } catch (Throwable $e) {
-        error_log('[RENOARMAN seedCategories] ' . $e->getMessage());
+        error_log('[RENOARMAN seedInitialCatalogIfEmpty] ' . $e->getMessage());
     }
+}
+
+/**
+ * Backward-compatible alias called across all /api/* and /api/admin/* endpoints.
+ */
+function ensureAdminSchema(PDO $pdo): void
+{
+    ensureDatabaseSchema($pdo);
 }
 
 function recordAdminLog(
@@ -332,7 +885,7 @@ function readJsonInput(): array
 
 /**
  * Accepts JSON request bodies as well as form-encoded payloads ($_POST or raw
- * application/x-www-form-urlencoded for PUT/DELETE) and merges query fallback IDs safely.
+ * application/x-www-form-urlencoded for PUT/DELETE).
  */
 function readRequestPayload(): array
 {
@@ -481,7 +1034,6 @@ function sanitizeWebpImagePath(mixed $raw): string|false|null
         return false;
     }
 
-    // Safe relative asset path (e.g., /assets/renault/prod_l90_disc.webp)
     if (str_starts_with($path, '/') && !str_starts_with($path, '//')) {
         if (!preg_match('/^\/[A-Za-z0-9_\/-]+\.webp$/i', $path)) {
             return false;
@@ -489,7 +1041,6 @@ function sanitizeWebpImagePath(mixed $raw): string|false|null
         return $path;
     }
 
-    // Safe HTTPS WebP URL
     if (filter_var($path, FILTER_VALIDATE_URL)) {
         $scheme = strtolower((string) parse_url($path, PHP_URL_SCHEME));
         $urlPath = (string) parse_url($path, PHP_URL_PATH);
@@ -571,9 +1122,6 @@ function validatePasswordStrength(string $password, string $lang): ?string
     return null;
 }
 
-/**
- * Formats a public user record without EVER exposing password_hash or internal secrets.
- */
 function formatPublicUser(array $user): array
 {
     $role = isset($user['role']) && $user['role'] === 'admin' ? 'admin' : 'customer';
@@ -589,8 +1137,6 @@ function formatPublicUser(array $user): array
 }
 
 /**
- * Returns normalized lowercase emails listed in server-only ADMIN_EMAILS env variable.
- *
  * @return list<string>
  */
 function getConfiguredAdminEmails(): array
@@ -618,7 +1164,6 @@ function getSigningSecret(): string
     if (strlen($envSecret) >= 32) {
         return $envSecret;
     }
-    // Deterministic per-host runtime fallback if APP_TOKEN_SECRET is not yet set in cPanel
     return hash('sha256', __FILE__ . '|' . getServerEnv('DB_USER', 'renoarman') . '|' . php_uname('n'));
 }
 
@@ -662,7 +1207,6 @@ function verifyAuthToken(): ?array
 
     $sub = (int) $data['sub'];
     $role = (string) ($data['role'] ?? 'customer');
-    // Allow sub === 0 strictly for server-signed passcode admin sessions
     if ($sub <= 0 && !($sub === 0 && $role === 'admin')) {
         return null;
     }
@@ -712,16 +1256,6 @@ function requireAuthenticatedUser(PDO $pdo, string $lang): array
     return $user;
 }
 
-/**
- * Enforces strict admin authentication (HTTP 401) and authorization (HTTP 403)
- * on all `/api/admin/*` endpoints.
- *
- * Accepts either:
- * 1) A signed Bearer token for a DB user whose `users.role = 'admin'` OR whose email
- *    appears in server-side `ADMIN_EMAILS`.
- * 2) A signed admin-passcode Bearer token (`sub = 0`, `role = 'admin'`) when
- *    server-side `ADMIN_PASSCODE` is configured.
- */
 function requireAdminUser(PDO $pdo, string $lang): array
 {
     $claims = verifyAuthToken();
@@ -742,9 +1276,8 @@ function requireAdminUser(PDO $pdo, string $lang): array
     $claimRole = (string) ($claims['role'] ?? 'customer');
     $claimEmail = strtolower((string) ($claims['email'] ?? ''));
 
-    ensureAdminSchema($pdo);
+    ensureDatabaseSchema($pdo);
 
-    // Passcode-authenticated server admin session (only valid if ADMIN_PASSCODE is active on server)
     if ($sub === 0 && $claimRole === 'admin') {
         if (getServerEnv('ADMIN_PASSCODE', '') === '') {
             sendJson([
@@ -767,7 +1300,6 @@ function requireAdminUser(PDO $pdo, string $lang): array
         ];
     }
 
-    // Check dedicated `admin_users` table first when claimRole === 'admin'
     if ($claimRole === 'admin' && $claimEmail !== '') {
         try {
             $adminStmt = $pdo->prepare(
@@ -842,10 +1374,6 @@ function isPreviewMailMode(): bool
     return $appEnv === 'development' || $appEnv === 'local' || $smtpMode === 'preview';
 }
 
-/**
- * Dispatches password reset token via server-configured SMTP_FROM / PHP mail()
- * while stripping CR/LF to prevent email header injection.
- */
 function dispatchPasswordResetEmail(
     string $toEmail,
     string $fullName,
@@ -881,4 +1409,42 @@ function dispatchPasswordResetEmail(
     ]);
 
     return @mail($safeTo, '=?UTF-8?B?' . base64_encode($subject) . '?=', $body, $headers);
+}
+
+/**
+ * Record an atomic price change audit entry inside `part_price_history`.
+ */
+function recordPartPriceHistory(
+    PDO $pdo,
+    int $partId,
+    float $oldPrice,
+    float $newPrice,
+    ?int $oldPriceToman,
+    ?int $newPriceToman,
+    string $changedBy,
+    string $reason = ''
+): void {
+    $stmt = $pdo->prepare(
+        'INSERT INTO part_price_history (
+            part_id, old_price, new_price, old_price_toman, new_price_toman, changed_by, change_reason
+         ) VALUES (
+            :part_id, :old_price, :new_price, :old_price_toman, :new_price_toman, :changed_by, :change_reason
+         )'
+    );
+    $stmt->bindValue(':part_id', $partId, PDO::PARAM_INT);
+    $stmt->bindValue(':old_price', number_format(max(0.0, $oldPrice), 2, '.', ''), PDO::PARAM_STR);
+    $stmt->bindValue(':new_price', number_format(max(0.0, $newPrice), 2, '.', ''), PDO::PARAM_STR);
+    if ($oldPriceToman === null) {
+        $stmt->bindValue(':old_price_toman', null, PDO::PARAM_NULL);
+    } else {
+        $stmt->bindValue(':old_price_toman', max(0, $oldPriceToman), PDO::PARAM_INT);
+    }
+    if ($newPriceToman === null) {
+        $stmt->bindValue(':new_price_toman', null, PDO::PARAM_NULL);
+    } else {
+        $stmt->bindValue(':new_price_toman', max(0, $newPriceToman), PDO::PARAM_INT);
+    }
+    $stmt->bindValue(':changed_by', substr(trim($changedBy) !== '' ? trim($changedBy) : 'admin@renoarman.com', 0, 191), PDO::PARAM_STR);
+    $stmt->bindValue(':change_reason', substr(trim($reason), 0, 255), PDO::PARAM_STR);
+    $stmt->execute();
 }

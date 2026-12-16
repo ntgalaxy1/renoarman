@@ -4,10 +4,10 @@ declare(strict_types=1);
 /**
  * RENOARMAN (رنوآرمان) — Renault Spare Parts PDO Query Helpers
  *
- * Implements strict query parameter validation, model/category normalization
- * across all 12 supported Renault models, safe LIKE wildcard escaping,
- * unique named PDO placeholders (compatible with ATTR_EMULATE_PREPARES=false),
- * and standard MySQL LIMIT / OFFSET pagination with matching COUNT(*) queries.
+ * Implements strict query parameter validation, dynamic vehicle/category slug
+ * normalization, safe LIKE wildcard escaping, unique named PDO placeholders
+ * (compatible with ATTR_EMULATE_PREPARES=false), relational JOINs to `vehicles`
+ * and `categories`, and standard MySQL LIMIT / OFFSET pagination.
  */
 
 const RENOARMAN_SUPPORTED_LANGS = ['fa', 'tr', 'en'];
@@ -128,23 +128,16 @@ const RENOARMAN_MIN_PER_PAGE = 1;
 const RENOARMAN_MAX_PER_PAGE = 50;
 const RENOARMAN_MAX_SEARCH_LENGTH = 120;
 
-/**
- * Normalizes a string scalar from $_GET safely (rejecting arrays/control chars).
- */
 function readScalarQueryParam(array $query, string $key): string
 {
     if (!array_key_exists($key, $query) || is_array($query[$key])) {
         return '';
     }
     $raw = trim((string) $query[$key]);
-    // Strip ASCII control characters while preserving UTF-8 Persian & Turkish text
     $cleaned = preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $raw);
     return $cleaned === null ? '' : trim($cleaned);
 }
 
-/**
- * Normalizes Persian/Arabic digits to ASCII digits and collapses whitespace.
- */
 function normalizeLookupSlug(string $value): string
 {
     $persianDigits = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹', '٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
@@ -156,14 +149,13 @@ function normalizeLookupSlug(string $value): string
         : strtolower($normalized);
 
     $normalized = preg_replace('/\s+/u', ' ', $normalized) ?? $normalized;
-    // Strip leading brand words like "renault " or "رنو "
     $normalized = preg_replace('/^(renault|رنو)\s+/u', '', $normalized) ?? $normalized;
     return trim($normalized);
 }
 
 /**
- * Resolves a model query parameter into one of the 12 canonical Renault model slugs.
- * Returns null for empty/"all", canonical slug if valid, or false if unknown.
+ * Resolves a vehicle model query parameter into a canonical or admin-created
+ * vehicle slug. Returns null for empty/"all", slug if valid, or false if invalid.
  */
 function normalizeRenaultModelFilter(string $rawModel): string|false|null
 {
@@ -180,12 +172,14 @@ function normalizeRenaultModelFilter(string $rawModel): string|false|null
     if (isset(RENOARMAN_MODEL_ALIASES[$slug])) {
         return RENOARMAN_MODEL_ALIASES[$slug];
     }
+    if (preg_match('/^[a-z0-9][a-z0-9_-]{1,98}$/', $slug)) {
+        return $slug;
+    }
     return false;
 }
 
 /**
- * Resolves a category query parameter into a canonical category ENUM value.
- * Returns null for empty/"all", canonical category if valid, or false if unknown.
+ * Resolves a category query parameter into a canonical or admin-created category slug.
  */
 function normalizePartCategoryFilter(string $rawCategory): string|false|null
 {
@@ -202,15 +196,12 @@ function normalizePartCategoryFilter(string $rawCategory): string|false|null
     if (isset(RENOARMAN_CATEGORY_ALIASES[$slug])) {
         return RENOARMAN_CATEGORY_ALIASES[$slug];
     }
-    if (preg_match('/^[a-z0-9][a-z0-9_-]{1,62}$/', $slug)) {
+    if (preg_match('/^[a-z0-9][a-z0-9_-]{1,118}$/', $slug)) {
         return $slug;
     }
     return false;
 }
 
-/**
- * Parses a positive integer query parameter with lower/upper clamping and safe default.
- */
 function parseClampedPositiveInt(array $query, array $keys, int $default, int $min, int $max): int
 {
     foreach ($keys as $key) {
@@ -228,8 +219,6 @@ function parseClampedPositiveInt(array $query, array $keys, int $default, int $m
 }
 
 /**
- * Parses and validates all GET /api/parts/list.php query parameters.
- *
  * @return array{
  *   lang: 'fa'|'tr'|'en',
  *   model: ?string,
@@ -251,8 +240,17 @@ function parsePartsListRequest(array $query): array
 
     $modelResult = normalizeRenaultModelFilter(readScalarQueryParam($query, 'model'));
     $categoryResult = normalizePartCategoryFilter(readScalarQueryParam($query, 'category'));
+    $vehicleIdRaw = readScalarQueryParam($query, 'vehicle_id');
+    $categoryIdRaw = readScalarQueryParam($query, 'category_id');
+    $vehicleId = $vehicleIdRaw !== '' ? filter_var($vehicleIdRaw, FILTER_VALIDATE_INT) : null;
+    $categoryId = $categoryIdRaw !== '' ? filter_var($categoryIdRaw, FILTER_VALIDATE_INT) : null;
 
-    $impossibleFilter = ($modelResult === false || $categoryResult === false);
+    $impossibleFilter = (
+        $modelResult === false ||
+        $categoryResult === false ||
+        ($vehicleIdRaw !== '' && ($vehicleId === false || (int) $vehicleId <= 0)) ||
+        ($categoryIdRaw !== '' && ($categoryId === false || (int) $categoryId <= 0))
+    );
 
     $rawQ = readScalarQueryParam($query, 'q');
     $q = preg_replace('/\s+/u', ' ', $rawQ) ?? $rawQ;
@@ -288,7 +286,9 @@ function parsePartsListRequest(array $query): array
     return [
         'lang' => $lang,
         'model' => is_string($modelResult) ? $modelResult : null,
+        'vehicle_id' => is_int($vehicleId) && $vehicleId > 0 ? $vehicleId : null,
         'category' => is_string($categoryResult) ? $categoryResult : null,
+        'category_id' => is_int($categoryId) && $categoryId > 0 ? $categoryId : null,
         'q' => $q,
         'q_model_alias' => $qModelAlias,
         'in_stock' => $inStock,
@@ -299,38 +299,40 @@ function parsePartsListRequest(array $query): array
     ];
 }
 
-/**
- * Escapes MySQL LIKE wildcard characters (!, %, _) safely using ESCAPE '!'
- * so matching works identically regardless of MySQL NO_BACKSLASH_ESCAPES mode.
- */
 function escapeSqlLikeTerm(string $term): string
 {
     return str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $term);
 }
 
 /**
- * Builds parameterized SQL WHERE clause with unique named placeholders so native
- * MySQL prepared statements (PDO::ATTR_EMULATE_PREPARES => false) execute reliably.
- *
  * @return array{sql: string, bindings: array<string, string>}
  */
 function buildPartsWhereClause(array $filters): array
 {
     $clauses = ['p.is_active = 1'];
     $bindings = [];
+    $intBindings = [];
 
-    if ($filters['model'] !== null) {
-        $clauses[] = 'FIND_IN_SET(:filter_model, p.renault_model) > 0';
-        $bindings[':filter_model'] = $filters['model'];
+    if (!empty($filters['vehicle_id'])) {
+        $clauses[] = 'p.vehicle_id = :filter_vehicle_id';
+        $intBindings[':filter_vehicle_id'] = (int) $filters['vehicle_id'];
+    } elseif ($filters['model'] !== null) {
+        $clauses[] = '(FIND_IN_SET(:filter_model_csv, p.renault_model) > 0 OR v.slug = :filter_model_slug)';
+        $bindings[':filter_model_csv'] = $filters['model'];
+        $bindings[':filter_model_slug'] = $filters['model'];
     }
 
-    if ($filters['category'] !== null) {
-        $clauses[] = 'p.category = :filter_category';
-        $bindings[':filter_category'] = $filters['category'];
+    if (!empty($filters['category_id'])) {
+        $clauses[] = 'p.category_id = :filter_category_id';
+        $intBindings[':filter_category_id'] = (int) $filters['category_id'];
+    } elseif ($filters['category'] !== null) {
+        $clauses[] = '(c.slug = :filter_category_rel OR p.category = :filter_category_slug)';
+        $bindings[':filter_category_rel'] = $filters['category'];
+        $bindings[':filter_category_slug'] = $filters['category'];
     }
 
     if ($filters['in_stock'] === true) {
-        $clauses[] = 'p.stock > 0';
+        $clauses[] = 'p.stock_qty > 0';
     }
 
     if ($filters['q'] !== '') {
@@ -343,9 +345,9 @@ function buildPartsWhereClause(array $filters): array
             "p.name_fa LIKE :q_name_fa ESCAPE '!'",
             "p.name_tr LIKE :q_name_tr ESCAPE '!'",
             "p.name_en LIKE :q_name_en ESCAPE '!'",
-            "p.desc_fa LIKE :q_desc_fa ESCAPE '!'",
-            "p.desc_tr LIKE :q_desc_tr ESCAPE '!'",
-            "p.desc_en LIKE :q_desc_en ESCAPE '!'",
+            "p.description_fa LIKE :q_desc_fa ESCAPE '!'",
+            "p.description_tr LIKE :q_desc_tr ESCAPE '!'",
+            "p.description_en LIKE :q_desc_en ESCAPE '!'",
         ];
 
         $bindings[':q_oem'] = $likeValue;
@@ -370,41 +372,35 @@ function buildPartsWhereClause(array $filters): array
     return [
         'sql' => implode(' AND ', $clauses),
         'bindings' => $bindings,
+        'int_bindings' => $intBindings,
     ];
 }
 
-/**
- * Returns a strict allowlisted deterministic ORDER BY clause (never interpolates user input).
- */
 function resolvePartsOrderBySql(string $sort): string
 {
     return match ($sort) {
         'price-asc' => 'p.price ASC, p.id DESC',
         'price-desc' => 'p.price DESC, p.id DESC',
-        'stock' => 'p.stock DESC, p.featured_priority DESC, p.id DESC',
+        'stock' => 'p.stock_qty DESC, p.is_featured DESC, p.featured_priority DESC, p.id DESC',
         'newest' => 'p.created_at DESC, p.id DESC',
-        default => 'p.featured_priority DESC, p.created_at DESC, p.id DESC',
+        default => 'p.is_featured DESC, p.featured_priority DESC, p.created_at DESC, p.id DESC',
     };
 }
 
 /**
- * Returns strictly allowlisted localized column names for the active language.
- *
  * @param 'fa'|'tr'|'en' $lang
  * @return array{name: string, desc: string, origin: string}
  */
 function resolveLocalizedPartColumns(string $lang): array
 {
     return match ($lang) {
-        'tr' => ['name' => 'p.name_tr', 'desc' => 'p.desc_tr', 'origin' => 'p.origin_tr'],
-        'en' => ['name' => 'p.name_en', 'desc' => 'p.desc_en', 'origin' => 'p.origin_en'],
-        default => ['name' => 'p.name_fa', 'desc' => 'p.desc_fa', 'origin' => 'p.origin_fa'],
+        'tr' => ['name' => 'p.name_tr', 'desc' => 'p.description_tr', 'origin' => 'p.origin_tr'],
+        'en' => ['name' => 'p.name_en', 'desc' => 'p.description_en', 'origin' => 'p.origin_en'],
+        default => ['name' => 'p.name_fa', 'desc' => 'p.description_fa', 'origin' => 'p.origin_fa'],
     };
 }
 
 /**
- * Splits a comma-separated column into a clean non-empty string array.
- *
  * @return list<string>
  */
 function splitCsvColumn(?string $raw): array
@@ -417,8 +413,6 @@ function splitCsvColumn(?string $raw): array
 }
 
 /**
- * Projects a part's JSON specs array into compact localized label/value objects.
- *
  * @param 'fa'|'tr'|'en' $lang
  * @return list<array{label: string, value: string}>
  */
@@ -456,8 +450,6 @@ function projectLocalizedSpecs(?string $specsJson, string $lang): array
 }
 
 /**
- * Maps a raw MySQL row into a compact, localized JSON item for low-bandwidth transfer.
- *
  * @param 'fa'|'tr'|'en' $lang
  */
 function formatLocalizedPartRow(array $row, string $lang): array
@@ -465,47 +457,54 @@ function formatLocalizedPartRow(array $row, string $lang): array
     $priceToman = $row['price_toman'] !== null ? (int) $row['price_toman'] : null;
     $dbId = (int) $row['id'];
     $slug = !empty($row['slug']) ? (string) $row['slug'] : (string) $dbId;
+    $img = !empty($row['image_path']) ? (string) $row['image_path'] : null;
+    $stockQty = (int) ($row['stock_qty'] ?? 0);
+    $categorySlug = !empty($row['category_slug']) ? (string) $row['category_slug'] : (string) $row['category'];
+    $vehicleSlug = !empty($row['vehicle_slug']) ? (string) $row['vehicle_slug'] : null;
 
     return [
         'db_id' => $dbId,
         'id' => $slug,
         'slug' => $slug,
+        'vehicle_id' => $row['vehicle_id'] !== null ? (int) $row['vehicle_id'] : null,
+        'vehicle_slug' => $vehicleSlug,
+        'category_id' => (int) ($row['category_id'] ?? 0),
         'oem_code' => (string) $row['oem_code'],
         'cross_ref_codes' => splitCsvColumn(isset($row['cross_ref_codes']) ? (string) $row['cross_ref_codes'] : null),
-        'category' => (string) $row['category'],
+        'category' => $categorySlug,
         'compatible_models' => splitCsvColumn(isset($row['renault_model']) ? (string) $row['renault_model'] : null),
         'engine_codes' => splitCsvColumn(isset($row['engine_codes']) ? (string) $row['engine_codes'] : null),
         'name' => (string) ($row['localized_name'] ?? ''),
         'short_desc' => (string) ($row['localized_desc'] ?? ''),
+        'description' => (string) ($row['localized_desc'] ?? ''),
         'origin' => (string) ($row['localized_origin'] ?? ''),
         'specs' => projectLocalizedSpecs(isset($row['specs_json']) ? (string) $row['specs_json'] : null, $lang),
+        'price' => (float) $row['price'],
         'price_usd' => (float) $row['price'],
         'price_toman' => $priceToman,
         'is_call_for_price' => !empty($row['is_call_for_price']),
         'call_for_price' => !empty($row['is_call_for_price']),
-        'stock_count' => (int) $row['stock'],
-        'stock_qty' => (int) $row['stock'],
-        'image_url' => !empty($row['image_webp']) ? (string) $row['image_webp'] : null,
+        'stock_count' => $stockQty,
+        'stock_qty' => $stockQty,
+        'image_path' => $img,
+        'image_webp' => $img,
+        'image_url' => $img,
         'svg_diagram_type' => (string) ($row['svg_diagram_type'] ?: 'timing'),
+        'is_featured' => (int) ($row['is_featured'] ?? 0) === 1,
         'is_active' => isset($row['is_active']) ? ((int) $row['is_active'] === 1) : true,
         'created_at' => isset($row['created_at']) ? (string) $row['created_at'] : null,
     ];
 }
 
-/**
- * Executes the matching COUNT(*) query and LIMIT/OFFSET paginated SELECT query
- * using PDO prepared statements with explicit PDO::PARAM_INT limit/offset bindings.
- */
 function fetchPaginatedParts(PDO $pdo, array $filters): array
 {
-    if (function_exists('ensureAdminSchema')) {
-        ensureAdminSchema($pdo);
+    if (function_exists('ensureDatabaseSchema')) {
+        ensureDatabaseSchema($pdo);
     }
     $lang = $filters['lang'];
     $page = $filters['page'];
     $perPage = $filters['per_page'];
 
-    // Fast path for unknown model/category filters without hitting MySQL unnecessarily
     if ($filters['impossible_filter'] === true) {
         return [
             'success' => true,
@@ -525,12 +524,19 @@ function fetchPaginatedParts(PDO $pdo, array $filters): array
     $where = buildPartsWhereClause($filters);
     $whereSql = $where['sql'];
     $bindings = $where['bindings'];
+    $intBindings = $where['int_bindings'] ?? [];
 
-    // 1. Matching COUNT(*) query using the exact same WHERE filters & bindings
-    $countSql = 'SELECT COUNT(*) FROM parts p WHERE ' . $whereSql;
+    $fromSql = 'FROM parts p
+                INNER JOIN categories c ON c.id = p.category_id
+                LEFT JOIN vehicles v ON v.id = p.vehicle_id';
+
+    $countSql = "SELECT COUNT(*) {$fromSql} WHERE {$whereSql}";
     $countStmt = $pdo->prepare($countSql);
     foreach ($bindings as $placeholder => $value) {
         $countStmt->bindValue($placeholder, $value, PDO::PARAM_STR);
+    }
+    foreach ($intBindings as $placeholder => $value) {
+        $countStmt->bindValue($placeholder, $value, PDO::PARAM_INT);
     }
     $countStmt->execute();
     $totalItems = (int) $countStmt->fetchColumn();
@@ -538,7 +544,6 @@ function fetchPaginatedParts(PDO $pdo, array $filters): array
     $totalPages = $totalItems > 0 ? (int) ceil($totalItems / $perPage) : 0;
     $offset = ($page - 1) * $perPage;
 
-    // 2. Fetch compact localized slice with strict LIMIT :limit OFFSET :offset
     $items = [];
     if ($totalItems > 0 && $offset < $totalItems) {
         $cols = resolveLocalizedPartColumns($lang);
@@ -547,10 +552,14 @@ function fetchPaginatedParts(PDO $pdo, array $filters): array
         $dataSql = sprintf(
             'SELECT
                 p.id,
+                p.vehicle_id,
+                p.category_id,
                 p.slug,
                 p.oem_code,
                 p.cross_ref_codes,
                 p.category,
+                c.slug AS category_slug,
+                v.slug AS vehicle_slug,
                 p.renault_model,
                 p.engine_codes,
                 %s AS localized_name,
@@ -560,18 +569,20 @@ function fetchPaginatedParts(PDO $pdo, array $filters): array
                 p.price,
                 p.price_toman,
                 p.is_call_for_price,
-                p.stock,
-                p.image_webp,
+                p.stock_qty,
+                p.image_path,
                 p.svg_diagram_type,
+                p.is_featured,
                 p.is_active,
                 p.created_at
-             FROM parts p
+             %s
              WHERE %s
              ORDER BY %s
              LIMIT :limit OFFSET :offset',
             $cols['name'],
             $cols['desc'],
             $cols['origin'],
+            $fromSql,
             $whereSql,
             $orderBySql
         );
@@ -579,6 +590,9 @@ function fetchPaginatedParts(PDO $pdo, array $filters): array
         $dataStmt = $pdo->prepare($dataSql);
         foreach ($bindings as $placeholder => $value) {
             $dataStmt->bindValue($placeholder, $value, PDO::PARAM_STR);
+        }
+        foreach ($intBindings as $placeholder => $value) {
+            $dataStmt->bindValue($placeholder, $value, PDO::PARAM_INT);
         }
         $dataStmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
         $dataStmt->bindValue(':offset', $offset, PDO::PARAM_INT);

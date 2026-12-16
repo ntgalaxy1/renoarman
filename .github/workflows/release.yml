@@ -260,12 +260,17 @@ jobs:
           FTP_USERNAME: ${{ secrets.CPANEL_FTP_USERNAME }}
           FTP_PASSWORD: ${{ secrets.CPANEL_FTP_PASSWORD }}
           FTP_DIR: ${{ secrets.CPANEL_FTP_DIR || '/public_html/' }}
+          FTP_VERIFY_CERT: ${{ secrets.CPANEL_FTP_VERIFY_CERT || 'yes' }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq lftp unzip
           mkdir -p /tmp/cpanel-stage
           unzip -q -o release/github-assets/renoarman-web-release.zip -d /tmp/cpanel-stage
+          VERIFY_FLAG="yes"
+          if [ "$FTP_VERIFY_CERT" = "no" ] || [ "$FTP_VERIFY_CERT" = "false" ]; then
+            VERIFY_FLAG="no"
+          fi
           lftp -u "$FTP_USERNAME","$FTP_PASSWORD" "$FTP_SERVER" <<EOF
-          set ssl:verify-certificate no
+          set ssl:verify-certificate $VERIFY_FLAG
           set ftp:ssl-allow true
           mirror -R --parallel=4 --verbose /tmp/cpanel-stage "$FTP_DIR"
           bye

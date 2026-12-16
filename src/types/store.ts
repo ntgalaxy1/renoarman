@@ -1,6 +1,6 @@
 export type Language = 'fa' | 'tr' | 'en';
 
-export type RenaultModelId =
+export type CanonicalRenaultModelId =
   | 'all'
   | 'l90'
   | 'sandero'
@@ -14,6 +14,8 @@ export type RenaultModelId =
   | 'safrane'
   | 'scala'
   | 'captur';
+
+export type RenaultModelId = CanonicalRenaultModelId | (string & {});
 
 export type CanonicalPartCategoryId =
   | 'all'
@@ -44,10 +46,27 @@ export type SvgDiagramType =
   | 'radiator'
   | 'alternator';
 
+export interface VehicleRecord {
+  id: number;
+  slug: string;
+  name: LocalizedText;
+  shortName?: LocalizedText;
+  yearRange: string;
+  engineSummary?: string;
+  imagePath?: string | null;
+  sortOrder: number;
+  isActive: boolean;
+  partsCount?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface CategoryRecord {
   id: number;
   slug: string;
   name: LocalizedText;
+  description?: LocalizedText;
+  imagePath?: string | null;
   imageWebp?: string | null;
   accentIcon: SvgDiagramType;
   sortOrder: number;
@@ -59,6 +78,8 @@ export interface CategoryRecord {
 
 export interface SparePart {
   dbId?: number;
+  vehicleId?: number | null;
+  categoryId?: number;
   id: string;
   oemCode: string;
   crossRefCodes: string[];
@@ -78,6 +99,7 @@ export interface SparePart {
   origin: LocalizedText;
   imageUrl?: string;
   svgDiagramType: SvgDiagramType;
+  isFeatured?: boolean;
   isActive?: boolean;
 }
 

@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Edit3,
   Plus,
+  Search,
   Sparkles,
   Trash2,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react';
 import { CategoryRecord, Language, SvgDiagramType } from '../../types/store';
@@ -135,13 +138,24 @@ interface AdminCategoriesTabProps {
     id?: number;
     slug: string;
     name: { fa: string; tr: string; en: string };
+    description?: { fa: string; tr: string; en: string };
     imageWebp?: string | null;
+    autoGenerateImage?: boolean;
     accentIcon: SvgDiagramType;
     sortOrder: number;
     isActive: boolean;
   }) => Promise<{ ok: boolean; message?: string; error?: string }>;
-  onDeleteCategory: (id: number) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onDeleteCategory: (
+    id: number,
+    options?: { deactivateIfInUse?: boolean; reassignToCategoryId?: number }
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onUploadWebp: (file: File) => Promise<{ ok: boolean; url?: string; error?: string }>;
+  onGenerateStudioVisual: (input: {
+    kind: 'category';
+    slug: string;
+    label: string;
+    subtitle?: string;
+  }) => Promise<{ ok: boolean; url?: string; error?: string }>;
   onToast: (msg: string) => void;
   onError: (msg: string) => void;
 }
@@ -152,6 +166,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
   onSaveCategory,
   onDeleteCategory,
   onUploadWebp,
+  onGenerateStudioVisual,
   onToast,
   onError,
 }) => {
@@ -161,13 +176,20 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
   const [nameFa, setNameFa] = useState('');
   const [nameTr, setNameTr] = useState('');
   const [nameEn, setNameEn] = useState('');
-  const [imageWebp, setImageWebp] = useState<string | null>('/assets/renault/cat_suspension.webp');
+  const [descFa, setDescFa] = useState('');
+  const [descTr, setDescTr] = useState('');
+  const [descEn, setDescEn] = useState('');
+  const [imageWebp, setImageWebp] = useState<string | null>(null);
   const [accentIcon, setAccentIcon] = useState<SvgDiagramType>('suspension');
   const [sortOrder, setSortOrder] = useState(10);
   const [isActive, setIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [generating, setGenerating] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<CategoryRecord | null>(null);
+  const [reassignTargetId, setReassignTargetId] = useState<number>(0);
 
   const openCreate = () => {
     setEditingId(undefined);
@@ -175,6 +197,9 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
     setNameFa('');
     setNameTr('');
     setNameEn('');
+    setDescFa('');
+    setDescTr('');
+    setDescEn('');
     setImageWebp(null);
     setAccentIcon('turbo');
     setSortOrder(categories.length + 1);
@@ -188,7 +213,10 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
     setNameFa(cat.name.fa);
     setNameTr(cat.name.tr);
     setNameEn(cat.name.en);
-    setImageWebp(cat.imageWebp ?? null);
+    setDescFa(cat.description?.fa || '');
+    setDescTr(cat.description?.tr || '');
+    setDescEn(cat.description?.en || '');
+    setImageWebp(cat.imagePath ?? cat.imageWebp ?? null);
     setAccentIcon(cat.accentIcon || 'timing');
     setSortOrder(cat.sortOrder);
     setIsActive(cat.isActive);
@@ -213,6 +241,31 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
     }
   };
 
+  const handleAutoGenerateVisual = async () => {
+    const resolvedSlug = sanitizeCategorySlug(slug || nameEn || 'category') || 'category';
+    setGenerating(true);
+    try {
+      const res = await onGenerateStudioVisual({
+        kind: 'category',
+        slug: resolvedSlug,
+        label: nameEn.trim() || nameFa.trim() || 'Renault Category',
+        subtitle: 'RENAULT OEM CATEGORY',
+      });
+      if (!res.ok || !res.url) {
+        onError(res.error || 'Failed to generate dark-studio visual.');
+      } else {
+        setImageWebp(res.url);
+        onToast(
+          lang === 'fa'
+            ? 'تصویر استودیویی مشکی-طلایی WebP دسته‌بندی تولید شد.'
+            : 'Dark-studio WebP category visual generated.'
+        );
+      }
+    } finally {
+      setGenerating(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const resolvedSlug = sanitizeCategorySlug(slug || nameEn);
@@ -234,7 +287,13 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
           tr: nameTr.trim() || nameEn.trim() || nameFa.trim(),
           en: nameEn.trim() || nameFa.trim(),
         },
+        description: {
+          fa: descFa.trim(),
+          tr: descTr.trim(),
+          en: descEn.trim(),
+        },
         imageWebp,
+        autoGenerateImage: !imageWebp,
         accentIcon,
         sortOrder,
         isActive,
@@ -263,7 +322,8 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
         id: cat.id,
         slug: cat.slug,
         name: cat.name,
-        imageWebp: cat.imageWebp,
+        description: cat.description,
+        imageWebp: cat.imagePath ?? cat.imageWebp,
         accentIcon: cat.accentIcon,
         sortOrder: nextSort,
         isActive: cat.isActive,
@@ -278,12 +338,26 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
     }
   };
 
-  const handleDelete = async (cat: CategoryRecord) => {
-    setBusyId(cat.id);
+  const openDeleteModal = (cat: CategoryRecord) => {
+    setDeleteTarget(cat);
+    const firstAlternative = categories.find((c) => c.id !== cat.id && c.isActive) || categories.find((c) => c.id !== cat.id);
+    setReassignTargetId(firstAlternative ? firstAlternative.id : 0);
+  };
+
+  const confirmDelete = async (mode: 'delete' | 'reassign' | 'deactivate') => {
+    if (!deleteTarget) return;
+    setBusyId(deleteTarget.id);
     try {
-      const res = await onDeleteCategory(cat.id);
+      const options =
+        mode === 'reassign' && reassignTargetId
+          ? { reassignToCategoryId: reassignTargetId }
+          : mode === 'deactivate'
+          ? { deactivateIfInUse: true }
+          : {};
+      const res = await onDeleteCategory(deleteTarget.id, options);
       if (res.ok) {
-        onToast(res.message || (lang === 'fa' ? 'دسته‌بندی حذف شد.' : 'Category deleted.'));
+        setDeleteTarget(null);
+        onToast(res.message || (lang === 'fa' ? 'دسته‌بندی به‌روز شد.' : 'Category updated.'));
       } else {
         onError(res.error || 'Cannot delete category.');
       }
@@ -292,51 +366,76 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
     }
   };
 
+  const filteredCategories = categories.filter((cat) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      cat.slug.toLowerCase().includes(q) ||
+      cat.name.fa.toLowerCase().includes(q) ||
+      cat.name.tr.toLowerCase().includes(q) ||
+      cat.name.en.toLowerCase().includes(q)
+    );
+  });
+
   return (
     <section data-testid="admin-categories-tab" className="space-y-4 min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111622] border border-slate-800 rounded-2xl p-4 min-w-0">
         <div className="min-w-0">
           <h2 className="text-sm sm:text-base font-black text-white">
             {lang === 'fa'
-              ? 'مدیریت دسته‌بندی‌ها و اقلام فروشگاه (همگام‌سازی زنده)'
+              ? 'مدیریت دسته‌بندی‌ها و بخش‌های خودرو (همگام‌سازی زنده)'
               : lang === 'tr'
-              ? 'Kategori & Parça Grupları Yönetimi (Canlı Senkronizasyon)'
-              : 'Dynamic Categories & Items Management (Live Storefront Sync)'}
+              ? 'Araç Bölümleri & Kategori Yönetimi (Canlı Senkronizasyon)'
+              : 'Vehicle Sections & Categories CRUD (Live Storefront Sync)'}
           </h2>
           <p className="text-xs text-slate-400">
             {lang === 'fa'
-              ? 'ثبت، ویرایش، مرتب‌سازی یا حذف دسته‌بندی‌ها با ظاهر استودیویی یکپارچه مشکی و طلایی (#0D0D0D / #F7C300)'
+              ? 'ثبت، ویرایش، مرتب‌سازی یا حذف دسته‌بندی‌ها با تولید خودکار تصویر استودیویی مشکی-طلایی (#0D0D0D / #F7C300)'
               : lang === 'tr'
-              ? 'Koyu stüdyo siyah-altın görsel uyumuyla kategorileri ekleyin, düzenleyin, sıralayın veya silin'
-              : 'Add, edit, reorder, or delete categories with cohesive dark-studio black & gold visuals'}
+              ? 'Otomatik koyu stüdyo siyah-altın görsel uyumuyla bölümleri ekleyin, düzenleyin, sıralayın veya silin'
+              : 'Add, edit, reorder, or delete vehicle sections with automatic dark-studio black & gold WebP visuals'}
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl btn-3d-amber text-xs font-extrabold cursor-pointer shrink-0"
-        >
-          <Plus className="w-4 h-4 stroke-[2.5]" />
-          <span>
-            {lang === 'fa'
-              ? 'افزودن دسته‌بندی جدید'
-              : lang === 'tr'
-              ? 'Yeni Kategori Ekle'
-              : 'Add Category'}
-          </span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="relative flex-1 sm:w-56 min-w-0">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={lang === 'fa' ? 'جستجوی بخش یا دسته‌بندی...' : lang === 'tr' ? 'Kategori ara...' : 'Search sections...'}
+              className="w-full rounded-xl bg-[#090C12] border border-slate-700 ps-8 pe-3 py-2 text-xs text-white focus:border-[#F7C300] focus:outline-none"
+            />
+          </div>
+          <button
+            type="button"
+            data-testid="admin-add-category-btn"
+            onClick={openCreate}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl btn-3d-amber text-xs font-extrabold cursor-pointer shrink-0"
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" />
+            <span>
+              {lang === 'fa'
+                ? 'افزودن دسته‌بندی جدید'
+                : lang === 'tr'
+                ? 'Yeni Kategori Ekle'
+                : 'Add Category'}
+            </span>
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 min-w-0">
-        {categories.map((cat) => (
+        {filteredCategories.map((cat) => (
           <div
             key={cat.id}
+            data-testid={`admin-category-card-${cat.slug}`}
             className="rounded-2xl bg-[#0D0D0D] border border-slate-800 hover:border-[#F7C300]/50 transition-colors overflow-hidden flex flex-col min-w-0"
           >
             <div className="relative h-36 w-full bg-[#0D0D0D] border-b border-slate-800/80 overflow-hidden">
               <StudioCategoryVisual
-                imageWebp={cat.imageWebp}
+                imageWebp={cat.imagePath ?? cat.imageWebp}
                 accentIcon={cat.accentIcon}
                 alt={cat.name[lang]}
               />
@@ -361,6 +460,11 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                 <p className="text-[11px] text-slate-400 mt-0.5">
                   {cat.name.tr} · {cat.name.en}
                 </p>
+                {cat.description?.[lang] && (
+                  <p className="text-[11px] text-slate-400/90 mt-1.5 line-clamp-2 leading-relaxed">
+                    {cat.description[lang]}
+                  </p>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
@@ -397,7 +501,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                   <button
                     type="button"
                     disabled={busyId === cat.id}
-                    onClick={() => handleDelete(cat)}
+                    onClick={() => openDeleteModal(cat)}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900/70 border border-rose-700/50 text-rose-200 text-xs font-bold cursor-pointer disabled:opacity-40"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -415,6 +519,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
         <div
           role="dialog"
           aria-modal="true"
+          data-testid="admin-category-modal"
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
         >
           <div className="w-full max-w-xl rounded-2xl bg-[#111622] border border-[#F7C300]/45 p-5 space-y-4 shadow-2xl my-auto">
@@ -500,9 +605,45 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                 </div>
               </div>
 
+              {/* Trilingual Descriptions */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">توضیح فارسی</label>
+                  <textarea
+                    rows={2}
+                    value={descFa}
+                    onChange={(e) => setDescFa(e.target.value)}
+                    placeholder="توضیح کوتاه دسته‌بندی..."
+                    className="w-full rounded-xl bg-[#090C12] border border-slate-700 px-3 py-1.5 text-white focus:border-[#F7C300] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">Türkçe Açıklama</label>
+                  <textarea
+                    rows={2}
+                    dir="ltr"
+                    value={descTr}
+                    onChange={(e) => setDescTr(e.target.value)}
+                    placeholder="Kısa kategori açıklaması..."
+                    className="w-full rounded-xl bg-[#090C12] border border-slate-700 px-3 py-1.5 text-white focus:border-[#F7C300] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">English Description</label>
+                  <textarea
+                    rows={2}
+                    dir="ltr"
+                    value={descEn}
+                    onChange={(e) => setDescEn(e.target.value)}
+                    placeholder="Short category description..."
+                    className="w-full rounded-xl bg-[#090C12] border border-slate-700 px-3 py-1.5 text-white focus:border-[#F7C300] focus:outline-none"
+                  />
+                </div>
+              </div>
+
               {/* Cohesive Dark-Studio Visual Studio Preview + Selector + WebP Upload */}
               <div className="rounded-xl bg-[#090C12] border border-slate-800 p-3.5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-[#F7C300] flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>
@@ -511,16 +652,33 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                         : 'Dark-Studio Category Visual (#0D0D0D + Gold Rim)'}
                     </span>
                   </span>
-                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer">
-                    <Upload className="w-3.5 h-3.5 text-[#F7C300]" />
-                    <span>{uploading ? '...' : lang === 'fa' ? 'آپلود WebP' : 'Upload WebP'}</span>
-                    <input
-                      type="file"
-                      accept="image/webp,.webp"
-                      onChange={handleFileUpload}
-                      className="hidden"
-                    />
-                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={generating}
+                      onClick={handleAutoGenerateVisual}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F7C300]/15 border border-[#F7C300]/50 hover:bg-[#F7C300]/25 text-[#F7C300] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      <span>
+                        {generating
+                          ? '...'
+                          : lang === 'fa'
+                          ? 'تولید خودکار تصویر استودیویی WebP'
+                          : 'Auto-Generate Matching WebP Visual'}
+                      </span>
+                    </button>
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold cursor-pointer">
+                      <Upload className="w-3.5 h-3.5 text-[#F7C300]" />
+                      <span>{uploading ? '...' : lang === 'fa' ? 'آپلود تصویر (→ WebP)' : 'Upload Image (→ WebP)'}</span>
+                      <input
+                        type="file"
+                        accept="image/webp,image/jpeg,image/png,.webp,.jpg,.jpeg,.png"
+                        onChange={handleFileUpload}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
@@ -606,6 +764,130 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                 </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* FK-Safe Category Delete / Reassign Modal */}
+      {deleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="admin-category-delete-modal"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-[#111622] border border-rose-500/45 p-5 space-y-4 shadow-2xl my-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 text-rose-300">
+                <AlertTriangle className="w-5 h-5 shrink-0" />
+                <h3 className="text-sm font-black text-white">
+                  {lang === 'fa'
+                    ? 'حذف یا انتقال دسته‌بندی'
+                    : lang === 'tr'
+                    ? 'Kategoriyi Sil veya Taşı'
+                    : 'Delete or Reassign Category'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="text-xs text-slate-300 space-y-2">
+              <p>
+                {lang === 'fa'
+                  ? `دسته‌بندی انتخاب‌شده: «${deleteTarget.name.fa}» (${deleteTarget.slug})`
+                  : lang === 'tr'
+                  ? `Seçili kategori: "${deleteTarget.name.tr}" (${deleteTarget.slug})`
+                  : `Selected section: "${deleteTarget.name.en}" (${deleteTarget.slug})`}
+              </p>
+
+              {(deleteTarget.partsCount ?? 0) > 0 ? (
+                <div className="rounded-xl bg-[#090C12] border border-[#F7C300]/35 p-3 space-y-2.5">
+                  <p className="text-[#F7C300] font-bold">
+                    {lang === 'fa'
+                      ? `تعداد ${deleteTarget.partsCount} قطعه به این دسته‌بندی متصل است.`
+                      : lang === 'tr'
+                      ? `Bu kategoriye bağlı ${deleteTarget.partsCount} yedek parça bulunuyor.`
+                      : `${deleteTarget.partsCount} spare part(s) are currently linked to this section.`}
+                  </p>
+                  <label className="block text-[11px] text-slate-300 font-bold">
+                    {lang === 'fa'
+                      ? 'انتقال قطعات به دسته‌بندی مقصد و سپس حذف:'
+                      : lang === 'tr'
+                      ? 'Parçaları hedef kategoriye taşıyıp sil:'
+                      : 'Reassign linked parts to another category before deleting:'}
+                    <select
+                      value={reassignTargetId}
+                      onChange={(e) => setReassignTargetId(Number(e.target.value))}
+                      className="mt-1.5 w-full rounded-lg bg-[#111622] border border-slate-700 px-2.5 py-2 text-xs text-white focus:border-[#F7C300] focus:outline-none"
+                    >
+                      {categories
+                        .filter((c) => c.id !== deleteTarget.id)
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name[lang]} ({c.slug})
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                </div>
+              ) : (
+                <p className="text-slate-400">
+                  {lang === 'fa'
+                    ? 'هیچ قطعه‌ای به این دسته‌بندی متصل نیست و به‌صورت ایمن از MySQL حذف خواهد شد.'
+                    : lang === 'tr'
+                    ? 'Bu kategoriye bağlı parça yok; veritabanından güvenle silinecektir.'
+                    : 'No spare parts reference this section. It can be safely deleted from MySQL.'}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="px-3.5 py-2 rounded-xl btn-3d-dark text-xs font-bold cursor-pointer"
+              >
+                {lang === 'fa' ? 'انصراف' : lang === 'tr' ? 'İptal' : 'Cancel'}
+              </button>
+
+              {(deleteTarget.partsCount ?? 0) > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={busyId === deleteTarget.id}
+                    onClick={() => confirmDelete('deactivate')}
+                    className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+                  >
+                    {lang === 'fa' ? 'غیرفعال‌سازی (مخفی)' : lang === 'tr' ? 'Pasifleştir' : 'Deactivate (Hide)'}
+                  </button>
+                  {reassignTargetId > 0 && (
+                    <button
+                      type="button"
+                      disabled={busyId === deleteTarget.id}
+                      onClick={() => confirmDelete('reassign')}
+                      className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-extrabold text-white cursor-pointer disabled:opacity-50"
+                    >
+                      {lang === 'fa' ? 'انتقال قطعات و حذف' : lang === 'tr' ? 'Taşı ve Sil' : 'Reassign & Delete'}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busyId === deleteTarget.id}
+                  onClick={() => confirmDelete('delete')}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-extrabold text-white cursor-pointer disabled:opacity-50"
+                >
+                  {lang === 'fa' ? 'تأیید حذف نهایی' : lang === 'tr' ? 'Kalıcı Olarak Sil' : 'Confirm Delete'}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
