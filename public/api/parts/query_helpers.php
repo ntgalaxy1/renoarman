@@ -455,6 +455,7 @@ function projectLocalizedSpecs(?string $specsJson, string $lang): array
 function formatLocalizedPartRow(array $row, string $lang): array
 {
     $priceToman = $row['price_toman'] !== null ? (int) $row['price_toman'] : null;
+    $priceTry = isset($row['price_try']) && $row['price_try'] !== null ? (float) $row['price_try'] : null;
     $dbId = (int) $row['id'];
     $slug = !empty($row['slug']) ? (string) $row['slug'] : (string) $dbId;
     $img = !empty($row['image_path']) ? (string) $row['image_path'] : null;
@@ -482,6 +483,7 @@ function formatLocalizedPartRow(array $row, string $lang): array
         'price' => (float) $row['price'],
         'price_usd' => (float) $row['price'],
         'price_toman' => $priceToman,
+        'price_try' => $priceTry,
         'is_call_for_price' => !empty($row['is_call_for_price']),
         'call_for_price' => !empty($row['is_call_for_price']),
         'stock_count' => $stockQty,
@@ -568,6 +570,7 @@ function fetchPaginatedParts(PDO $pdo, array $filters): array
                 p.specs_json,
                 p.price,
                 p.price_toman,
+                p.price_try,
                 p.is_call_for_price,
                 p.stock_qty,
                 p.image_path,

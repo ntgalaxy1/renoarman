@@ -176,6 +176,19 @@ describe('adminLogic pure utilities', () => {
     assert.equal(fixedToman.updated[1].priceToman, 2750000);
     assert.equal(fixedToman.updated[0].priceToman, 6500000);
 
+    const fixedTry = applyBulkPricingRule(sampleParts, {
+      category: 'engine',
+      model: 'all',
+      adjustmentType: 'fixed_try',
+      value: 345,
+      tryRate: 34.5,
+      tomanRate: 65000,
+    });
+    assert.equal(fixedTry.affectedCount, 1);
+    assert.equal(fixedTry.updated[0].priceTry, 3795);
+    assert.equal(fixedTry.updated[0].priceUsd, 110);
+    assert.equal(fixedTry.updated[0].priceToman, 7150000);
+
     const cfp = applyBulkPricingRule(sampleParts, {
       category: 'all',
       model: 'all',

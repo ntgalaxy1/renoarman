@@ -4,19 +4,21 @@ import {
   BulkPricingAdjustmentType,
   BulkPricingRule,
   CategoryRecord,
+  CurrencyRates,
   Language,
   RenaultModelId,
   SparePart,
   VehicleRecord,
 } from '../../types/store';
 import { applyBulkPricingRule } from '../../utils/adminLogic';
-import { formatPriceByLanguage } from '../../utils/storeLogic';
+import { formatCurrencyAmount, resolvePartPrices } from '../../utils/currencyLogic';
 
 interface AdminBulkPricingModalProps {
   lang: Language;
   catalog: SparePart[];
   categories: CategoryRecord[];
   vehicles: VehicleRecord[];
+  currencyRates: CurrencyRates;
   onClose: () => void;
   onApplyBulkPricing: (
     rule: BulkPricingRule
@@ -30,6 +32,7 @@ export const AdminBulkPricingModal: React.FC<AdminBulkPricingModalProps> = ({
   catalog,
   categories,
   vehicles,
+  currencyRates,
   onClose,
   onApplyBulkPricing,
   onToast,
@@ -49,8 +52,10 @@ export const AdminBulkPricingModal: React.FC<AdminBulkPricingModalProps> = ({
       adjustmentType,
       value: Number(valueStr) || 0,
       callForPrice,
+      tomanRate: currencyRates.usdToIrt,
+      tryRate: currencyRates.usdToTry,
     }),
-    [category, model, adjustmentType, valueStr, callForPrice]
+    [category, model, adjustmentType, valueStr, callForPrice, currencyRates]
   );
 
   const preview = useMemo(() => {
@@ -83,6 +88,13 @@ export const AdminBulkPricingModal: React.FC<AdminBulkPricingModalProps> = ({
     }
   };
 
+  const originalPrices = preview.originalFirst
+    ? resolvePartPrices(preview.originalFirst, currencyRates)
+    : null;
+  const updatedPrices = preview.firstChanged
+    ? resolvePartPrices(preview.firstChanged, currencyRates)
+    : null;
+
   return (
     <div
       role="dialog"
@@ -96,10 +108,10 @@ export const AdminBulkPricingModal: React.FC<AdminBulkPricingModalProps> = ({
             <Percent className="w-4 h-4 text-[#F7C300]" />
             <span>
               {lang === 'fa'
-                ? 'قیمت‌گذاری گروهی و تنظیم درصدی کالاها'
+                ? 'قیمت‌گذاری گروهی سه‌ارزی (IRT / USD / TRY)'
                 : lang === 'tr'
-                ? 'Toplu Fiyatlandırma & Yüzde Güncelleme'
-                : 'Bulk Pricing & Percentage Adjustment'}
+                ? 'Üçlü Kur Toplu Fiyatlandırma (IRT / USD / TRY)'
+                : 'Tri-Currency Bulk Pricing (IRT / USD / TRY)'}
             </span>
           </h3>
           <button
@@ -153,13 +165,14 @@ export const AdminBulkPricingModal: React.FC<AdminBulkPricingModalProps> = ({
             <label className="block font-bold text-slate-300 mb-1.5">
               {lang === 'fa' ? 'نوع تغییر قیمت' : 'Adjustment Mode'}
             </label>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {(
                 [
-                  { id: 'percent', label: lang === 'fa' ? 'تغییر درصدی (+٪ / -٪)' : 'Percentage (%)' },
-                  { id: 'fixed_toman', label: lang === 'fa' ? 'مبلغ ثابت (تومان)' : 'Fixed Toman (+/-)' },
+                  { id: 'percent', label: lang === 'fa' ? 'درصدی (+٪ / -٪)' : 'Percentage (%)' },
+                  { id: 'fixed_toman', label: lang === 'fa' ? 'مبلغ ثابت (تومان)' : 'Fixed IRT (+/-)' },
                   { id: 'fixed_usd', label: lang === 'fa' ? 'مبلغ ثابت (دلار $)' : 'Fixed USD (+/-)' },
-                  { id: 'call_for_price', label: lang === 'fa' ? 'استعلام لحظه‌ای' : 'Call for Price Toggle' },
+                  { id: 'fixed_try', label: lang === 'fa' ? 'مبلغ ثابت (لیر ₺)' : 'Fixed TRY (+/-)' },
+                  { id: 'call_for_price', label: lang === 'fa' ? 'استعلام لحظه‌ای' : 'Call for Price' },
                 ] as { id: BulkPricingAdjustmentType; label: string }[]
               ).map((opt) => (
                 <button
@@ -214,7 +227,11 @@ export const AdminBulkPricingModal: React.FC<AdminBulkPricingModalProps> = ({
                   : adjustmentType === 'fixed_toman'
                   ? lang === 'fa'
                     ? 'مبلغ تغییر به تومان (مثال: 250000 یا -100000)'
-                    : 'Fixed Toman delta (e.g. 250000)'
+                    : 'Fixed Toman (IRT) delta (e.g. 250000)'
+                  : adjustmentType === 'fixed_try'
+                  ? lang === 'fa'
+                    ? 'مبلغ تغییر به لیر ترکیه (مثال: 150 یا -50)'
+                    : 'Fixed TRY delta (e.g. 150 or -50)'
                   : lang === 'fa'
                   ? 'مبلغ تغییر به دلار (مثال: 5 یا -2.5)'
                   : 'Fixed USD delta (e.g. 5 or -2.5)'}
@@ -239,40 +256,30 @@ export const AdminBulkPricingModal: React.FC<AdminBulkPricingModalProps> = ({
               </span>
               <span className="font-mono text-[#F7C300] text-sm">{preview.affectedCount}</span>
             </div>
-            {preview.originalFirst && preview.firstChanged && (
-              <div className="text-[11px] text-slate-400">
-                {lang === 'fa' ? 'نمونه پیش‌نمایش:' : 'Sample preview:'}{' '}
-                <span className="text-white font-bold">{preview.originalFirst.name[lang]}</span> —{' '}
+            {preview.originalFirst && originalPrices && updatedPrices && (
+              <div className="text-[11px] text-slate-400 space-y-1">
+                <div>
+                  {lang === 'fa' ? 'نمونه پیش‌نمایش:' : 'Sample preview:'}{' '}
+                  <span className="text-white font-bold">{preview.originalFirst.name[lang]}</span>
+                </div>
                 {adjustmentType === 'call_for_price' ? (
                   <span className="text-[#F7C300] font-bold">
                     {callForPrice
                       ? lang === 'fa'
                         ? 'استعلام لحظه‌ای'
                         : 'Call for Price'
-                      : formatPriceByLanguage(
-                          preview.firstChanged.priceUsd,
-                          lang,
-                          preview.firstChanged.priceToman
-                        )}
+                      : `${formatCurrencyAmount(updatedPrices.irt, 'IRT', lang)} · ${formatCurrencyAmount(updatedPrices.usd, 'USD', lang)} · ${formatCurrencyAmount(updatedPrices.tryAmount, 'TRY', lang)}`}
                   </span>
                 ) : (
-                  <>
+                  <div dir="ltr" className="font-mono tabular-nums flex flex-wrap items-center gap-2">
                     <span className="line-through text-slate-500">
-                      {formatPriceByLanguage(
-                        preview.originalFirst.priceUsd,
-                        lang,
-                        preview.originalFirst.priceToman
-                      )}
-                    </span>{' '}
-                    →{' '}
-                    <span className="text-emerald-400 font-bold">
-                      {formatPriceByLanguage(
-                        preview.firstChanged.priceUsd,
-                        lang,
-                        preview.firstChanged.priceToman
-                      )}
+                      ${originalPrices.usd.toFixed(2)} / {originalPrices.irt.toLocaleString('en-US')} IRT / ₺{originalPrices.tryAmount.toFixed(2)}
                     </span>
-                  </>
+                    <span>→</span>
+                    <span className="text-emerald-400 font-bold">
+                      ${updatedPrices.usd.toFixed(2)} / {updatedPrices.irt.toLocaleString('en-US')} IRT / ₺{updatedPrices.tryAmount.toFixed(2)}
+                    </span>
+                  </div>
                 )}
               </div>
             )}

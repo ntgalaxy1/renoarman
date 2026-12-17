@@ -13,13 +13,27 @@ import {
   RotateCcw,
   SlidersHorizontal,
 } from 'lucide-react';
-import { Language, RenaultModelId, SortOption, SparePart } from '../types/store';
+import {
+  CurrencyCode,
+  CurrencyRates,
+  Language,
+  RenaultModelId,
+  SortOption,
+  SparePart,
+} from '../types/store';
 import { UIStrings } from '../data/translations';
-import { formatPriceByLanguage } from '../utils/storeLogic';
+import {
+  CURRENCY_OPTIONS,
+  formatPartPrimaryPrice,
+  formatPartSecondaryReference,
+} from '../utils/currencyLogic';
 import { resolveUploadedPreviewImage } from '../services/apiService';
 
 interface CatalogSectionProps {
   lang: Language;
+  currency: CurrencyCode;
+  currencyRates: CurrencyRates;
+  onSelectCurrency: (currency: CurrencyCode) => void;
   dir: 'rtl' | 'ltr';
   t: UIStrings;
   selectedModel: RenaultModelId;
@@ -59,6 +73,9 @@ function getVisiblePageNumbers(currentPage: number, totalPages: number): number[
 
 export const CatalogSection: React.FC<CatalogSectionProps> = ({
   lang,
+  currency,
+  currencyRates,
+  onSelectCurrency,
   dir,
   t,
   selectedModel,
@@ -217,6 +234,62 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
         </div>
       </div>
 
+      {/* Transparent Tri-Currency Switcher & Live Official Exchange Rate Bar */}
+      <div
+        data-testid="pricing-transparency-bar"
+        className="mt-4 rounded-xl bg-[#141414] border border-[#B8B8B8]/20 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs min-w-0"
+      >
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <span className="font-extrabold text-[#FFFFFF] whitespace-nowrap">
+            {lang === 'fa' ? 'واحد نمایش قیمت:' : lang === 'tr' ? 'Para Birimi:' : 'Currency:'}
+          </span>
+          <div
+            role="group"
+            aria-label={
+              lang === 'fa' ? 'تغییر واحد پول فروشگاه' : lang === 'tr' ? 'Para Birimi Seçici' : 'Currency Switcher'
+            }
+            className="inline-flex flex-wrap items-center gap-1 bg-[#0D0D0D] border border-[#B8B8B8]/20 rounded-lg p-0.5"
+          >
+            {CURRENCY_OPTIONS.map((opt) => {
+              const active = currency === opt.code;
+              return (
+                <button
+                  key={opt.code}
+                  type="button"
+                  data-currency={opt.code}
+                  aria-pressed={active}
+                  onClick={() => onSelectCurrency(opt.code)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold font-latin transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-[#F7C300] text-[#0D0D0D]'
+                      : 'text-[#B8B8B8] hover:text-[#FFFFFF]'
+                  }`}
+                >
+                  {opt.shortLabel[lang]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div
+          dir="ltr"
+          className="text-[11px] font-latin tabular-nums text-[#B8B8B8] flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0"
+        >
+          <span className="text-[#F7C300] font-bold">1 USD</span>
+          <span>=</span>
+          <span className="text-[#FFFFFF] font-semibold">
+            {currencyRates.usdToIrt.toLocaleString('en-US')} IRT
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>{currencyRates.usdToIrr.toLocaleString('en-US')} IRR</span>
+          <span aria-hidden="true">·</span>
+          <span className="text-[#FFFFFF] font-semibold">
+            {currencyRates.usdToTry.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TRY
+          </span>
+        </div>
+      </div>
+
       {/* Subtle Non-Blocking Error Recovery Banner */}
       {error && (
         <div
@@ -337,8 +410,8 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                     />
                   </button>
 
-                  {/* Centered Product Title (#FFFFFF) & Localized Price (#F7C300) */}
-                  <div className="mt-3 text-center space-y-1.5 min-w-0">
+                  {/* Centered Product Title (#FFFFFF), Tri-Currency Price (#F7C300) & Stock Status */}
+                  <div className="mt-3 text-center space-y-1 min-w-0">
                     <h3 className="text-xs sm:text-sm font-extrabold text-[#FFFFFF] leading-snug line-clamp-2 min-h-[2.4em]">
                       <button
                         type="button"
@@ -350,37 +423,74 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
                     </h3>
 
                     <div className="text-xs sm:text-[13px] font-black text-[#F7C300] font-latin tabular-nums">
-                      {part.callForPrice
-                        ? lang === 'fa'
-                          ? 'استعلام لحظه‌ای قیمت'
-                          : lang === 'tr'
-                          ? 'Güncel Fiyat Sorunuz'
-                          : 'Call for Price'
-                        : formatPriceByLanguage(part.priceUsd, lang, part.priceToman)}
+                      {formatPartPrimaryPrice(part, currency, lang, currencyRates)}
+                    </div>
+
+                    {!part.callForPrice && (
+                      <div
+                        dir="ltr"
+                        className="text-[10px] font-latin tabular-nums text-[#B8B8B8] truncate"
+                      >
+                        {formatPartSecondaryReference(part, currency, lang, currencyRates)}
+                      </div>
+                    )}
+
+                    <div
+                      className={`text-[10.5px] font-semibold ${
+                        part.stockCount > 0 ? 'text-emerald-400' : 'text-red-400'
+                      }`}
+                    >
+                      {part.stockCount > 0
+                        ? t.inStockText(part.stockCount)
+                        : lang === 'fa'
+                        ? 'ناموجود در انبار'
+                        : lang === 'tr'
+                        ? 'Stokta Yok'
+                        : 'Out of Stock'}
                     </div>
                   </div>
 
                   {/* Bottom Action Row: Gold Add-to-Cart Button + Distinct View Details Button */}
                   <div className="mt-3 pt-2 flex items-center gap-1.5 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => onAddToCart(part.id, 1)}
-                      aria-label={`${t.addToCart} - ${part.name[lang]}`}
-                      className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-extrabold text-center cursor-pointer truncate min-w-0 ${
-                        isAdded ? 'btn-3d-emerald' : 'btn-3d-amber'
-                      }`}
-                    >
-                      {isAdded ? (
-                        <span className="inline-flex items-center justify-center gap-1">
-                          <Check className="w-3.5 h-3.5 shrink-0" />
-                          <span>{t.addedToCart}</span>
-                        </span>
-                      ) : lang === 'fa' ? (
-                        'افزودن به سبد'
-                      ) : (
-                        t.addToCart
-                      )}
-                    </button>
+                    {part.callForPrice || part.stockCount <= 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectPart(part)}
+                        className="flex-1 py-2 px-2.5 rounded-xl text-xs font-extrabold text-center cursor-pointer truncate min-w-0 btn-3d-dark text-[#F7C300]"
+                      >
+                        {part.callForPrice
+                          ? lang === 'fa'
+                            ? 'استعلام قیمت'
+                            : lang === 'tr'
+                            ? 'Fiyat Sorunuz'
+                            : 'Request Quote'
+                          : lang === 'fa'
+                          ? 'ناموجود'
+                          : lang === 'tr'
+                          ? 'Tükendi'
+                          : 'Out of Stock'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onAddToCart(part.id, 1)}
+                        aria-label={`${t.addToCart} - ${part.name[lang]}`}
+                        className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-extrabold text-center cursor-pointer truncate min-w-0 ${
+                          isAdded ? 'btn-3d-emerald' : 'btn-3d-amber'
+                        }`}
+                      >
+                        {isAdded ? (
+                          <span className="inline-flex items-center justify-center gap-1">
+                            <Check className="w-3.5 h-3.5 shrink-0" />
+                            <span>{t.addedToCart}</span>
+                          </span>
+                        ) : lang === 'fa' ? (
+                          'افزودن به سبد'
+                        ) : (
+                          t.addToCart
+                        )}
+                      </button>
+                    )}
 
                     <button
                       type="button"

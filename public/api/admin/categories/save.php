@@ -297,10 +297,12 @@ try {
     if ($newlyCreatedWebpPath !== null) {
         cleanupManagedWebpFile($newlyCreatedWebpPath);
     }
-    error_log('[RENOARMAN api/admin/categories/save.php] ' . $e->getMessage());
-    sendJson([
-        'ok' => false,
-        'success' => false,
-        'error' => trMsg($lang, 'خطای سرور در ذخیره دسته‌بندی.', 'Kategori kaydedilirken sunucu hatası.', 'Server error while saving category.'),
-    ], 500);
+    sendSafeDatabaseExceptionResponse(
+        $e,
+        $lang,
+        'RENOARMAN api/admin/categories/save.php',
+        'خطای سرور در ذخیره دسته‌بندی.',
+        'Kategori kaydedilirken sunucu hatası.',
+        'Server error while saving category.'
+    );
 }

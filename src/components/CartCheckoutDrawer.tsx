@@ -13,6 +13,8 @@ import {
 import {
   CartItem,
   CheckoutSubmissionInput,
+  CurrencyCode,
+  CurrencyRates,
   CustomerAccount,
   CustomerOrder,
   DeliveryMethod,
@@ -21,15 +23,25 @@ import {
   SparePart,
 } from '../types/store';
 import { UIStrings } from '../data/translations';
+import { validateCheckoutInput } from '../utils/storeLogic';
 import {
-  calculateCartTotals,
-  formatPriceByLanguage,
-  validateCheckoutInput,
-} from '../utils/storeLogic';
+  calculateTriCurrencyTotals,
+  convertUsdAmount,
+  CURRENCY_OPTIONS,
+  EXPRESS_SHIPPING_USD,
+  formatCurrencyAmount,
+  FREE_SHIPPING_THRESHOLD_USD,
+  pickAmountByCurrency,
+  resolvePartPrices,
+  STANDARD_SHIPPING_USD,
+} from '../utils/currencyLogic';
 
 interface CartCheckoutDrawerProps {
   isOpen: boolean;
   lang: Language;
+  currency: CurrencyCode;
+  currencyRates: CurrencyRates;
+  onSelectCurrency: (currency: CurrencyCode) => void;
   t: UIStrings;
   cart: CartItem[];
   catalog: SparePart[];
@@ -46,6 +58,9 @@ interface CartCheckoutDrawerProps {
 export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   isOpen,
   lang,
+  currency,
+  currencyRates,
+  onSelectCurrency,
   t,
   cart,
   catalog,
@@ -78,7 +93,30 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  const totals = calculateCartTotals(cart, catalog, deliveryMethod);
+  const detailedItems = cart
+    .map((item) => {
+      const part = catalog.find((p) => p.id === item.partId);
+      if (!part || item.quantity <= 0) return null;
+      return { part, quantity: item.quantity };
+    })
+    .filter((x): x is { part: SparePart; quantity: number } => x !== null);
+
+  const triTotals = calculateTriCurrencyTotals(detailedItems, deliveryMethod, currencyRates);
+  const freeThresholdDisplay = formatCurrencyAmount(
+    convertUsdAmount(FREE_SHIPPING_THRESHOLD_USD, currency, currencyRates),
+    currency,
+    lang
+  );
+  const standardFeeDisplay = formatCurrencyAmount(
+    convertUsdAmount(STANDARD_SHIPPING_USD, currency, currencyRates),
+    currency,
+    lang
+  );
+  const expressFeeDisplay = formatCurrencyAmount(
+    convertUsdAmount(EXPRESS_SHIPPING_USD, currency, currencyRates),
+    currency,
+    lang
+  );
 
   const deliveryOptions: { id: DeliveryMethod; label: string; hint: string }[] = [
     {
@@ -91,10 +129,10 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
           : 'Standard Delivery',
       hint:
         lang === 'fa'
-          ? 'ارسال رایگان برای سفارش بالای ۱۵۰ دلار'
+          ? `هزینه: ${standardFeeDisplay} · رایگان بالای ${freeThresholdDisplay}`
           : lang === 'tr'
-          ? '150$ üzeri ücretsiz'
-          : 'Free over $150',
+          ? `Ücret: ${standardFeeDisplay} · ${freeThresholdDisplay} üzeri ücretsiz`
+          : `${standardFeeDisplay} · Free over ${freeThresholdDisplay}`,
     },
     {
       id: 'express',
@@ -106,10 +144,10 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
           : 'Express Dispatch',
       hint:
         lang === 'fa'
-          ? 'ارسال اولویت‌دار · رایگان بالای ۲۵۰ دلار'
+          ? `ارسال اولویت‌دار · هزینه: ${expressFeeDisplay}`
           : lang === 'tr'
-          ? 'Öncelikli · 250$ üzeri ücretsiz'
-          : 'Priority · Free over $250',
+          ? `Öncelikli sevkiyat · ${expressFeeDisplay}`
+          : `Priority dispatch · ${expressFeeDisplay}`,
     },
   ];
 
@@ -157,9 +195,10 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
       contactMobile: contactMobile.trim(),
       deliveryMethod,
       paymentMethod,
+      currencyCode: currency,
     };
 
-    const validation = validateCheckoutInput(checkoutInput, totals.detailedItems.length, lang);
+    const validation = validateCheckoutInput(checkoutInput, detailedItems.length, lang);
     if (!validation.valid) {
       setFieldErrors(validation.errors);
       if (validation.errors.cart) {
@@ -258,25 +297,66 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
 
               {/* Itemized Receipt Lines */}
               <div className="mt-5 border-t border-emerald-200 pt-4 space-y-2 min-w-0">
-                {confirmedOrder.items.map((item) => (
-                  <div
-                    key={item.partId}
-                    className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700"
-                  >
-                    <span className="min-w-0 break-words">
-                      {item.title[lang]} ({item.oemCode}) × {item.quantity}
-                    </span>
-                    <span className="font-mono tabular-nums font-semibold shrink-0">
-                      {formatPriceByLanguage(item.unitPriceUsd * item.quantity, lang)}
-                    </span>
-                  </div>
-                ))}
-                <div className="pt-2 border-t border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-slate-900">
-                  <span>{t.totalLabel}</span>
-                  <span className="font-mono tabular-nums">
-                    {formatPriceByLanguage(confirmedOrder.totalUsd, lang)}
-                  </span>
-                </div>
+                {(() => {
+                  const orderCurrency: CurrencyCode = confirmedOrder.currencyCode || currency;
+                  const orderTotalDisplay = formatCurrencyAmount(
+                    pickAmountByCurrency(
+                      {
+                        usd: confirmedOrder.totalUsd,
+                        irt: confirmedOrder.totalIrt ?? Math.round(confirmedOrder.totalUsd * currencyRates.usdToIrt),
+                        irr: confirmedOrder.totalIrr ?? (confirmedOrder.totalIrt ?? Math.round(confirmedOrder.totalUsd * currencyRates.usdToIrt)) * 10,
+                        tryAmount: confirmedOrder.totalTry ?? Number((confirmedOrder.totalUsd * currencyRates.usdToTry).toFixed(2)),
+                      },
+                      orderCurrency
+                    ),
+                    orderCurrency,
+                    lang
+                  );
+                  return (
+                    <>
+                      {confirmedOrder.items.map((item) => {
+                        const lineAmount = pickAmountByCurrency(
+                          {
+                            usd: Number((item.unitPriceUsd * item.quantity).toFixed(2)),
+                            irt: item.lineTotalIrt ?? Math.round(item.unitPriceUsd * item.quantity * currencyRates.usdToIrt),
+                            irr: (item.lineTotalIrt ?? Math.round(item.unitPriceUsd * item.quantity * currencyRates.usdToIrt)) * 10,
+                            tryAmount: item.lineTotalTry ?? Number((item.unitPriceUsd * item.quantity * currencyRates.usdToTry).toFixed(2)),
+                          },
+                          orderCurrency
+                        );
+                        return (
+                          <div
+                            key={item.partId}
+                            className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700"
+                          >
+                            <span className="min-w-0 break-words">
+                              {item.title[lang]} ({item.oemCode}) × {item.quantity}
+                            </span>
+                            <span className="font-mono tabular-nums font-semibold shrink-0">
+                              {formatCurrencyAmount(lineAmount, orderCurrency, lang)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      <div className="pt-2 border-t border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-slate-900">
+                        <span>
+                          {t.totalLabel} ({orderCurrency})
+                        </span>
+                        <span className="font-mono tabular-nums">{orderTotalDisplay}</span>
+                      </div>
+                      <div
+                        dir="ltr"
+                        className="text-[11px] font-mono tabular-nums text-slate-500 flex flex-wrap justify-end gap-x-2"
+                      >
+                        <span>{formatCurrencyAmount(confirmedOrder.totalIrt ?? Math.round(confirmedOrder.totalUsd * currencyRates.usdToIrt), 'IRT', lang)}</span>
+                        <span>·</span>
+                        <span>{formatCurrencyAmount(confirmedOrder.totalUsd, 'USD', lang)}</span>
+                        <span>·</span>
+                        <span>{formatCurrencyAmount(confirmedOrder.totalTry ?? Number((confirmedOrder.totalUsd * currencyRates.usdToTry).toFixed(2)), 'TRY', lang)}</span>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
 
@@ -291,7 +371,7 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
               {t.continueShoppingBtn}
             </button>
           </div>
-        ) : totals.detailedItems.length === 0 ? (
+        ) : detailedItems.length === 0 ? (
           /* Empty Cart State */
           <div className="p-6 sm:p-8 flex-1 flex flex-col items-center justify-center text-center">
             <ShoppingBag className="w-12 h-12 text-slate-300 mb-3" />
@@ -302,61 +382,93 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
           /* Active Cart Items + Authenticated Customer Order Submission */
           <div className="p-4 sm:p-6 flex-1 flex flex-col justify-between space-y-6 min-w-0">
             <div className="space-y-4 min-w-0">
-              {totals.detailedItems.map(({ part, quantity, lineTotalUsd }) => (
-                <div
-                  key={part.id}
-                  className="p-3.5 sm:p-4 rounded-lg border border-slate-200 bg-slate-50/60 flex flex-col gap-3 min-w-0"
-                >
-                  <div className="flex items-start justify-between gap-3 min-w-0">
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-mono text-slate-500 truncate">
-                        OEM {part.oemCode} · {part.engineCodes[0]}
-                      </div>
-                      <h4 className="text-sm font-bold text-slate-900 mt-0.5 break-words">
-                        {part.name[lang]}
-                      </h4>
-                    </div>
+              {/* Checkout Currency Selector */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-slate-700">
+                  {lang === 'fa' ? 'ارز فاکتور سفارش:' : lang === 'tr' ? 'Sipariş Para Birimi:' : 'Checkout Currency:'}
+                </span>
+                <div className="inline-flex items-center gap-1">
+                  {CURRENCY_OPTIONS.map((opt) => (
                     <button
+                      key={opt.code}
                       type="button"
-                      onClick={() => onRemoveItem(part.id)}
-                      aria-label={`Remove ${part.name[lang]}`}
-                      className="p-1 text-slate-400 hover:text-red-600 transition-colors cursor-pointer shrink-0"
+                      onClick={() => onSelectCurrency(opt.code)}
+                      aria-pressed={currency === opt.code}
+                      className={`px-2 py-1 rounded text-[11px] font-mono font-bold cursor-pointer ${
+                        currency === opt.code
+                          ? 'bg-[#0F172A] text-[#FFCC00]'
+                          : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
+                      }`}
                     >
-                      <Trash2 className="w-4 h-4" />
+                      {opt.code}
                     </button>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80">
-                    <div className="flex items-center border border-slate-300 rounded bg-white">
-                      <button
-                        type="button"
-                        onClick={() => onUpdateQuantity(part.id, quantity - 1)}
-                        aria-label={`Decrease quantity of ${part.name[lang]}`}
-                        className="p-1.5 text-slate-700 hover:bg-slate-100 cursor-pointer"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <span className="px-3 text-xs font-mono tabular-nums font-bold text-slate-900">
-                        {quantity}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateQuantity(part.id, Math.min(part.stockCount, quantity + 1))
-                        }
-                        aria-label={`Increase quantity of ${part.name[lang]}`}
-                        className="p-1.5 text-slate-700 hover:bg-slate-100 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    <div className="text-sm font-mono tabular-nums font-bold text-slate-900">
-                      {formatPriceByLanguage(lineTotalUsd, lang)}
-                    </div>
-                  </div>
+                  ))}
                 </div>
-              ))}
+              </div>
+
+              {detailedItems.map(({ part, quantity }) => {
+                const resolved = resolvePartPrices(part, currencyRates);
+                const unitAmt = pickAmountByCurrency(resolved, currency);
+                const lineAmt = currency === 'IRT' || currency === 'IRR' ? Math.round(unitAmt * quantity) : Number((unitAmt * quantity).toFixed(2));
+                return (
+                  <div
+                    key={part.id}
+                    className="p-3.5 sm:p-4 rounded-lg border border-slate-200 bg-slate-50/60 flex flex-col gap-3 min-w-0"
+                  >
+                    <div className="flex items-start justify-between gap-3 min-w-0">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-mono text-slate-500 truncate">
+                          OEM {part.oemCode} · {part.engineCodes[0]}
+                        </div>
+                        <h4 className="text-sm font-bold text-slate-900 mt-0.5 break-words">
+                          {part.name[lang]}
+                        </h4>
+                        <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
+                          {formatCurrencyAmount(unitAmt, currency, lang)} × {quantity}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveItem(part.id)}
+                        aria-label={`Remove ${part.name[lang]}`}
+                        className="p-1 text-slate-400 hover:text-red-600 transition-colors cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/80">
+                      <div className="flex items-center border border-slate-300 rounded bg-white">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateQuantity(part.id, quantity - 1)}
+                          aria-label={`Decrease quantity of ${part.name[lang]}`}
+                          className="p-1.5 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="px-3 text-xs font-mono tabular-nums font-bold text-slate-900">
+                          {quantity}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateQuantity(part.id, Math.min(part.stockCount, quantity + 1))
+                          }
+                          aria-label={`Increase quantity of ${part.name[lang]}`}
+                          className="p-1.5 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="text-sm font-mono tabular-nums font-bold text-slate-900">
+                        {formatCurrencyAmount(lineAmt, currency, lang)}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             {/* Order Totals & Customer Verification Block */}
@@ -365,22 +477,67 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
                   <dt>{t.subtotalLabel}</dt>
                   <dd className="font-mono tabular-nums font-medium text-slate-900">
-                    {formatPriceByLanguage(totals.subtotalUsd, lang)}
+                    {formatCurrencyAmount(
+                      pickAmountByCurrency(
+                        {
+                          usd: triTotals.subtotalUsd,
+                          irt: triTotals.subtotalIrt,
+                          irr: triTotals.subtotalIrr,
+                          tryAmount: triTotals.subtotalTry,
+                        },
+                        currency
+                      ),
+                      currency,
+                      lang
+                    )}
                   </dd>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
                   <dt>{t.shippingLabel}</dt>
                   <dd className="font-mono tabular-nums font-medium text-emerald-700">
-                    {totals.shippingUsd === 0
+                    {triTotals.shippingUsd === 0
                       ? t.freeShippingText
-                      : formatPriceByLanguage(totals.shippingUsd, lang)}
+                      : formatCurrencyAmount(
+                          pickAmountByCurrency(
+                            {
+                              usd: triTotals.shippingUsd,
+                              irt: triTotals.shippingIrt,
+                              irr: triTotals.shippingIrr,
+                              tryAmount: triTotals.shippingTry,
+                            },
+                            currency
+                          ),
+                          currency,
+                          lang
+                        )}
                   </dd>
                 </div>
                 <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-slate-900">
                   <dt>{t.totalLabel}</dt>
                   <dd className="font-mono tabular-nums text-base">
-                    {formatPriceByLanguage(totals.totalUsd, lang)}
+                    {formatCurrencyAmount(
+                      pickAmountByCurrency(
+                        {
+                          usd: triTotals.totalUsd,
+                          irt: triTotals.totalIrt,
+                          irr: triTotals.totalIrr,
+                          tryAmount: triTotals.totalTry,
+                        },
+                        currency
+                      ),
+                      currency,
+                      lang
+                    )}
                   </dd>
+                </div>
+                <div
+                  dir="ltr"
+                  className="pt-1 text-[10.5px] font-mono tabular-nums text-slate-500 flex flex-wrap justify-between gap-1"
+                >
+                  <span>{formatCurrencyAmount(triTotals.totalIrt, 'IRT', lang)}</span>
+                  <span>{formatCurrencyAmount(triTotals.totalIrr, 'IRR', lang)}</span>
+                  <span>{formatCurrencyAmount(triTotals.totalUsd, 'USD', lang)}</span>
+                  <span>{formatCurrencyAmount(triTotals.totalTry, 'TRY', lang)}</span>
                 </div>
               </dl>
 

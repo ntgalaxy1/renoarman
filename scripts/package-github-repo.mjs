@@ -25,6 +25,7 @@ const EXCLUDED_DIRS = new Set([
   'dist',
   'dev-dist',
   'release',
+  'downloads',
   '.git',
   '.playwright-cli',
   '.aistudio',
@@ -47,7 +48,7 @@ const EXCLUDED_FILES = new Set([
   'bun.lock',
 ]);
 
-const EXCLUDED_EXTS = ['.jks', '.keystore', '.p12', '.pem', '.key', '.apk', '.aab', '.log'];
+const EXCLUDED_EXTS = ['.zip', '.jks', '.keystore', '.p12', '.pem', '.key', '.apk', '.aab', '.log'];
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);

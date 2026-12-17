@@ -8,11 +8,15 @@ import {
   CartItem,
   CategoryRecord,
   CheckoutSubmissionInput,
+  CurrencyCode,
+  CurrencyRates,
   CustomerAccount,
   CustomerOrder,
   Language,
+  LocalizedText,
   OrderStatus,
   PartCategoryId,
+  PartPriceHistoryRecord,
   PaymentRecord,
   PaymentVerificationStatus,
   ProfileUpdateInput,
@@ -37,6 +41,11 @@ import {
   resolveAppRoute,
   upsertSparePart,
 } from './utils/storeLogic';
+import {
+  DEFAULT_CURRENCY_RATES,
+  getDefaultCurrencyForLanguage,
+  isValidCurrencyCode,
+} from './utils/currencyLogic';
 import { Header, RenaultDiamond3D } from './components/Header';
 import { CatalogSection } from './components/CatalogSection';
 import { StudioCategoryVisual } from './components/admin/AdminCategoriesTab';
@@ -52,7 +61,6 @@ import {
   readLocalCategories,
   readLocalVehicles,
   readStoredCatalog,
-  resetStoredCatalog,
   resolveUploadedPreviewImage,
   setAuthToken,
 } from './services/apiService';
@@ -86,6 +94,7 @@ const AuthAccountModal = lazy(() =>
 
 const STORAGE_KEYS = {
   LANG: 'renoparts_lang_v1',
+  CURRENCY: 'renoparts_currency_v1',
   CART: 'renoparts_cart_v1',
   FAVORITES: 'renoparts_fav_v1',
 };
@@ -144,6 +153,28 @@ export default function App() {
     }
   }, [lang, dir]);
 
+  // Active Storefront Display & Checkout Currency (IRT / IRR / USD / TRY)
+  const [currency, setCurrency] = useState<CurrencyCode>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.CURRENCY);
+      if (isValidCurrencyCode(saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return getDefaultCurrencyForLanguage(lang);
+  });
+
+  const handleSelectCurrency = useCallback((nextCurrency: CurrencyCode) => {
+    setCurrency(nextCurrency);
+    try {
+      localStorage.setItem(STORAGE_KEYS.CURRENCY, nextCurrency);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const [currencyRates, setCurrencyRates] = useState<CurrencyRates>(DEFAULT_CURRENCY_RATES);
+
   // Persistent Live Catalog, Dynamic Vehicles, Categories & Admin State
   const [catalog, setCatalog] = useState<SparePart[]>(() => readStoredCatalog());
   const [vehicles, setVehicles] = useState<VehicleRecord[]>(() => readLocalVehicles());
@@ -151,7 +182,7 @@ export default function App() {
 
   const [allOrders, setAllOrders] = useState<CustomerOrder[]>(() => apiService.listAllOrders());
   const [ordersPagination, setOrdersPagination] = useState<AdminPagination>({
-    totalItems: 1,
+    totalItems: 0,
     totalPages: 1,
     currentPage: 1,
     perPage: 20,
@@ -179,10 +210,24 @@ export default function App() {
   const [paymentsSearch, setPaymentsSearch] = useState('');
   const [paymentsSummary, setPaymentsSummary] = useState({
     verifiedRevenueToman: 0,
+    verifiedRevenueIrr: 0,
     verifiedRevenueUsd: 0,
+    verifiedRevenueTry: 0,
     pendingCount: 0,
     approvedCount: 0,
   });
+
+  const [priceHistory, setPriceHistory] = useState<PartPriceHistoryRecord[]>([]);
+  const [priceHistoryPagination, setPriceHistoryPagination] = useState<AdminPagination>({
+    totalItems: 0,
+    totalPages: 0,
+    currentPage: 1,
+    perPage: 20,
+    hasNextPage: false,
+    hasPrevPage: false,
+  });
+  const [priceHistorySearch, setPriceHistorySearch] = useState('');
+  const [priceHistoryPage, setPriceHistoryPage] = useState(1);
 
   const [adminLogs, setAdminLogs] = useState<AdminLogRecord[]>([]);
   const [logsEntityFilter, setLogsEntityFilter] = useState<string>('all');
@@ -191,7 +236,7 @@ export default function App() {
     apiService.listSupplierInquiries()
   );
   const [suppliersPagination, setSuppliersPagination] = useState<AdminPagination>({
-    totalItems: 1,
+    totalItems: 0,
     totalPages: 1,
     currentPage: 1,
     perPage: 20,
@@ -208,16 +253,18 @@ export default function App() {
   const [needsAdminSetup, setNeedsAdminSetup] = useState<boolean>(false);
   const [adminEmail, setAdminEmail] = useState<string | null>(null);
 
-  // Sync live public categories & vehicles for the customer storefront
+  // Sync live public categories, vehicles & official exchange rates for storefront
   useEffect(() => {
     let active = true;
     Promise.all([
       apiService.listPublicCategories(lang),
       apiService.listPublicVehicles(lang),
-    ]).then(([catList, vehList]) => {
+      apiService.getCurrencyRates(lang),
+    ]).then(([catList, vehList, rates]) => {
       if (!active) return;
       if (catList.length > 0) setCategories(catList);
       if (vehList.length > 0) setVehicles(vehList);
+      setCurrencyRates(rates);
     });
     return () => {
       active = false;
@@ -242,29 +289,41 @@ export default function App() {
     ) => {
       setAdminLoading(true);
       try {
-        const [partsRes, vehsRes, catsRes, ordersRes, usersRes, paymentsRes, logsRes, suppliersRes] =
-          await Promise.all([
-            apiService.adminListParts({ page: 1, limit: 100, includeInactive: false }, lang),
-            apiService.adminListVehicles(lang),
-            apiService.adminListCategories(lang),
-            apiService.adminListOrders(
-              { page: orderPage, limit: 20, status: orderStatus, q: ordersSearch },
-              lang
-            ),
-            apiService.adminListUsers(
-              { page: adminUsersPage, limit: 20, q: usersSearch },
-              lang
-            ),
-            apiService.adminListPayments(
-              { page: 1, limit: 50, status: paymentsStatusFilter, q: paymentsSearch },
-              lang
-            ),
-            apiService.adminListLogs({ page: 1, limit: 50, entityType: logsEntityFilter }, lang),
-            apiService.adminListSuppliers(
-              { page: supplierPage, limit: 20, status: supplierStatus },
-              lang
-            ),
-          ]);
+        const [
+          partsRes,
+          vehsRes,
+          catsRes,
+          ordersRes,
+          usersRes,
+          paymentsRes,
+          logsRes,
+          suppliersRes,
+          ratesRes,
+          historyRes,
+        ] = await Promise.all([
+          apiService.adminListParts({ page: 1, limit: 100, includeInactive: false }, lang),
+          apiService.adminListVehicles(lang),
+          apiService.adminListCategories(lang),
+          apiService.adminListOrders(
+            { page: orderPage, limit: 20, status: orderStatus, q: ordersSearch },
+            lang
+          ),
+          apiService.adminListUsers({ page: adminUsersPage, limit: 20, q: usersSearch }, lang),
+          apiService.adminListPayments(
+            { page: 1, limit: 50, status: paymentsStatusFilter, q: paymentsSearch },
+            lang
+          ),
+          apiService.adminListLogs({ page: 1, limit: 50, entityType: logsEntityFilter }, lang),
+          apiService.adminListSuppliers(
+            { page: supplierPage, limit: 20, status: supplierStatus },
+            lang
+          ),
+          apiService.getCurrencyRates(lang),
+          apiService.adminListPartPriceHistory(
+            { page: priceHistoryPage, limit: 20, q: priceHistorySearch },
+            lang
+          ),
+        ]);
 
         if (
           partsRes.unauthorized ||
@@ -274,13 +333,15 @@ export default function App() {
           usersRes.unauthorized ||
           paymentsRes.unauthorized ||
           logsRes.unauthorized ||
-          suppliersRes.unauthorized
+          suppliersRes.unauthorized ||
+          historyRes.unauthorized
         ) {
           setAdminAuthRequired(true);
           return;
         }
 
         setAdminAuthRequired(false);
+        setCurrencyRates(ratesRes);
         if (partsRes.ok) setCatalog(partsRes.items);
         if (vehsRes.ok) setVehicles(vehsRes.vehicles);
         if (catsRes.ok) setCategories(catsRes.categories);
@@ -303,6 +364,10 @@ export default function App() {
           setAllSuppliers(suppliersRes.suppliers);
           setSuppliersPagination(suppliersRes.pagination);
         }
+        if (historyRes.ok) {
+          setPriceHistory(historyRes.history);
+          setPriceHistoryPagination(historyRes.pagination);
+        }
       } finally {
         setAdminLoading(false);
       }
@@ -318,6 +383,8 @@ export default function App() {
       logsEntityFilter,
       supplierStatusFilter,
       adminSuppliersPage,
+      priceHistoryPage,
+      priceHistorySearch,
       lang,
     ]
   );
@@ -696,7 +763,13 @@ export default function App() {
 
   const handleUpdateCatalogPriceStock = async (
     part: SparePart,
-    updates: { priceUsd?: number; priceToman?: number; stockCount?: number; callForPrice?: boolean }
+    updates: {
+      priceUsd?: number;
+      priceToman?: number;
+      priceTry?: number;
+      stockCount?: number;
+      callForPrice?: boolean;
+    }
   ) => {
     const res = await apiService.adminPatchPartPricingAndStock(part, updates, lang);
     if (res.unauthorized) {
@@ -709,6 +782,7 @@ export default function App() {
       } else if (res.part) {
         setCatalog((prev) => upsertSparePart(prev, res.part!));
       }
+      await refreshAdminData();
     }
     return res;
   };
@@ -728,9 +802,21 @@ export default function App() {
     return res;
   };
 
-  const handleResetCatalog = () => {
-    const fresh = resetStoredCatalog();
-    setCatalog(fresh);
+  const handleSaveCurrencyRates = async (payload: {
+    usdToIrt: number;
+    usdToTry: number;
+    pricingNote: LocalizedText;
+  }) => {
+    const res = await apiService.adminSaveCurrencyRates(payload, lang);
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+      return res;
+    }
+    if (res.ok && res.rates) {
+      setCurrencyRates(res.rates);
+      await refreshAdminData();
+    }
+    return res;
   };
 
   const handleSaveCategory = async (cat: {
@@ -1119,6 +1205,10 @@ export default function App() {
           paymentsStatusFilter={paymentsStatusFilter}
           paymentsSearch={paymentsSearch}
           paymentsSummary={paymentsSummary}
+          currencyRates={currencyRates}
+          priceHistory={priceHistory}
+          priceHistoryPagination={priceHistoryPagination}
+          priceHistorySearch={priceHistorySearch}
           logs={adminLogs}
           logsEntityFilter={logsEntityFilter}
           suppliers={allSuppliers}
@@ -1143,7 +1233,13 @@ export default function App() {
           onDeletePart={handleAdminDeletePart}
           onUpdatePriceStock={handleUpdateCatalogPriceStock}
           onBulkUpdatePricing={handleBulkUpdatePricing}
-          onResetCatalog={handleResetCatalog}
+          onSaveCurrencyRates={handleSaveCurrencyRates}
+          onSearchPriceHistory={(q) => {
+            setPriceHistorySearch(q);
+            setPriceHistoryPage(1);
+          }}
+          onPagePriceHistory={(page) => setPriceHistoryPage(page)}
+          onRefreshPriceHistory={() => refreshAdminData()}
           onSaveCategory={handleSaveCategory}
           onDeleteCategory={handleDeleteCategory}
           onSaveVehicle={handleSaveVehicle}
@@ -1214,6 +1310,8 @@ export default function App() {
       <Header
         lang={lang}
         t={t}
+        currency={currency}
+        onSelectCurrency={handleSelectCurrency}
         onSelectLang={setLang}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
@@ -1510,6 +1608,9 @@ export default function App() {
           lang={lang}
           dir={dir}
           t={t}
+          currency={currency}
+          currencyRates={currencyRates}
+          onSelectCurrency={handleSelectCurrency}
           selectedModel={selectedModel}
           activeModelName={activeModelObj.name[lang]}
           sortBy={sortBy}
@@ -1721,6 +1822,8 @@ export default function App() {
             categories={categories}
             lang={lang}
             t={t}
+            currency={currency}
+            currencyRates={currencyRates}
             onClose={() => setSelectedPart(null)}
             onAddToCart={handleAddToCart}
           />
@@ -1734,6 +1837,9 @@ export default function App() {
             isOpen={isCartOpen}
             lang={lang}
             t={t}
+            currency={currency}
+            currencyRates={currencyRates}
+            onSelectCurrency={handleSelectCurrency}
             cart={cart}
             catalog={catalog}
             currentUser={currentUser}
@@ -1758,6 +1864,8 @@ export default function App() {
             initialTab={authInitialTab}
             lang={lang}
             t={t}
+            currency={currency}
+            currencyRates={currencyRates}
             currentUser={currentUser}
             orders={orders}
             onClose={() => setIsAuthModalOpen(false)}

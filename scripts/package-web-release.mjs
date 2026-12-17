@@ -34,6 +34,7 @@ const FORBIDDEN_SEGMENTS = new Set([
   '.playwright-cli',
   'dev-dist',
   'release',
+  'downloads',
   '__tests__',
 ]);
 
@@ -49,6 +50,7 @@ const FORBIDDEN_FILES = new Set([
 
 const FORBIDDEN_EXTS = [
   '.map',
+  '.zip',
   '.jks',
   '.keystore',
   '.p12',
@@ -270,8 +272,11 @@ function main() {
     'manifest.webmanifest',
     'sw.js',
     'api/db.php',
+    'api/currency/rates.php',
     'api/parts/list.php',
     'api/vehicles/list.php',
+    'api/admin/currency/save.php',
+    'api/admin/parts/price-history.php',
     'api/admin/vehicles/save.php',
     'api/admin/media/auto-webp.php',
     'api/admin/media/webp_storage.php',

@@ -20,7 +20,6 @@ import {
   Plus,
   Printer,
   RefreshCw,
-  RotateCcw,
   Save,
   Search,
   Settings,
@@ -41,10 +40,13 @@ import {
   AdminUserDirectoryRecord,
   BulkPricingRule,
   CategoryRecord,
+  CurrencyRates,
   CustomerOrder,
   Language,
+  LocalizedText,
   OrderStatus,
   PartCategoryId,
+  PartPriceHistoryRecord,
   PaymentRecord,
   PaymentVerificationStatus,
   RenaultModelId,
@@ -55,12 +57,17 @@ import {
   VehicleRecord,
 } from '../types/store';
 import {
-  formatPriceByLanguage,
   getDirectionForLanguage,
   ORDER_STATUS_ALLOWLIST,
   SUPPLIER_STATUS_ALLOWLIST,
   validateAdminPartInput,
 } from '../utils/storeLogic';
+import {
+  DEFAULT_USD_TO_IRT_RATE,
+  DEFAULT_USD_TO_TRY_RATE,
+  formatCurrencyAmount,
+  resolvePartPrices,
+} from '../utils/currencyLogic';
 import { buildCsvContent, computeAdminKpis } from '../utils/adminLogic';
 import { FontCombinationMode, LatinFontMode } from '../utils/fontPairing';
 import { API_CONFIG, resolveUploadedPreviewImage } from '../services/apiService';
@@ -73,6 +80,7 @@ import { AdminBulkPricingModal } from './admin/AdminBulkPricingModal';
 import { AdminPaymentsTab } from './admin/AdminPaymentsTab';
 import { AdminShippingLabelModal } from './admin/AdminShippingLabelModal';
 import { AdminLogsTab } from './admin/AdminLogsTab';
+import { AdminCurrencyAndHistoryPanel } from './admin/AdminCurrencyAndHistoryPanel';
 
 export type AdminTabId =
   | 'catalog'
@@ -151,10 +159,16 @@ interface AdminDashboardProps {
   paymentsSearch: string;
   paymentsSummary: {
     verifiedRevenueToman: number;
+    verifiedRevenueIrr: number;
     verifiedRevenueUsd: number;
+    verifiedRevenueTry: number;
     pendingCount: number;
     approvedCount: number;
   };
+  currencyRates: CurrencyRates;
+  priceHistory: PartPriceHistoryRecord[];
+  priceHistoryPagination: AdminPagination;
+  priceHistorySearch: string;
   logs: AdminLogRecord[];
   logsEntityFilter: string;
   suppliers: SupplierInquiryRecord[];
@@ -192,12 +206,25 @@ interface AdminDashboardProps {
   onDeletePart: (part: SparePart) => Promise<AdminMutationOutcome>;
   onUpdatePriceStock: (
     part: SparePart,
-    updates: { priceUsd?: number; priceToman?: number; stockCount?: number; callForPrice?: boolean }
+    updates: {
+      priceUsd?: number;
+      priceToman?: number;
+      priceTry?: number;
+      stockCount?: number;
+      callForPrice?: boolean;
+    }
   ) => Promise<AdminMutationOutcome>;
   onBulkUpdatePricing: (
     rule: BulkPricingRule
   ) => Promise<{ ok: boolean; affectedCount?: number; message?: string; error?: string }>;
-  onResetCatalog: () => void;
+  onSaveCurrencyRates: (payload: {
+    usdToIrt: number;
+    usdToTry: number;
+    pricingNote: LocalizedText;
+  }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onSearchPriceHistory: (q: string) => void;
+  onPagePriceHistory: (page: number) => void;
+  onRefreshPriceHistory: () => void;
   onSaveCategory: (cat: {
     id?: number;
     slug: string;
@@ -284,6 +311,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   paymentsStatusFilter,
   paymentsSearch,
   paymentsSummary,
+  currencyRates,
+  priceHistory,
+  priceHistoryPagination,
+  priceHistorySearch,
   logs,
   logsEntityFilter,
   suppliers,
@@ -308,7 +339,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onDeletePart,
   onUpdatePriceStock,
   onBulkUpdatePricing,
-  onResetCatalog,
+  onSaveCurrencyRates,
+  onSearchPriceHistory,
+  onPagePriceHistory,
+  onRefreshPriceHistory,
   onSaveCategory,
   onDeleteCategory,
   onSaveVehicle,
@@ -340,9 +374,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  // Quick inline edits map for price/stock/callForPrice
+  // Quick inline edits map for tri-currency price/stock/callForPrice
   const [inlineDrafts, setInlineDrafts] = useState<
-    Record<string, { priceUsd: string; priceToman: string; stockCount: string; callForPrice: boolean }>
+    Record<
+      string,
+      { priceUsd: string; priceToman: string; priceTry: string; stockCount: string; callForPrice: boolean }
+    >
   >({});
 
   // Tracking code drafts per order
@@ -418,9 +455,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     kpis.verifiedRevenueToman || 0,
     paymentsSummary.verifiedRevenueToman || 0
   );
+  const verifiedRevenueIrr = Math.max(
+    kpis.verifiedRevenueIrr || 0,
+    paymentsSummary.verifiedRevenueIrr || verifiedRevenueToman * 10
+  );
   const verifiedRevenueUsd = Math.max(
     kpis.verifiedRevenueUsd || 0,
     paymentsSummary.verifiedRevenueUsd || 0
+  );
+  const verifiedRevenueTry = Math.max(
+    kpis.verifiedRevenueTry || 0,
+    paymentsSummary.verifiedRevenueTry || 0
   );
   const pendingPaymentsCount = Math.max(
     kpis.pendingPayments || 0,
@@ -432,6 +477,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setModalFieldErrors({});
     setModalError(null);
     const defaultCategory = selectableCategories[0]?.id || 'engine';
+    const defaultUsd = 55;
     setEditingPart({
       id: `ren-${Date.now()}`,
       oemCode: '',
@@ -447,8 +493,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           value: 'Renault Genuine',
         },
       ],
-      priceUsd: 55,
-      priceToman: 2400000,
+      priceUsd: defaultUsd,
+      priceToman: Math.round(defaultUsd * currencyRates.usdToIrt),
+      priceTry: Number((defaultUsd * currencyRates.usdToTry).toFixed(2)),
       callForPrice: false,
       stockCount: 10,
       origin: {
@@ -532,6 +579,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         compatibleModels: editingPart.compatibleModels,
         priceUsd: editingPart.priceUsd,
         priceToman: editingPart.priceToman,
+        priceTry: editingPart.priceTry,
         stockCount: editingPart.stockCount,
         imageUrl: editingPart.imageUrl,
       },
@@ -598,38 +646,82 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleExportPartsCsv = () => {
     const csv = buildCsvContent(
-      ['OEM Code', 'Persian Name', 'Turkish Name', 'English Name', 'Category', 'Models', 'Price (Toman)', 'Price (USD)', 'Call for Price', 'Stock'],
-      filteredCatalog.map((p) => [
-        p.oemCode,
-        p.name.fa,
-        p.name.tr,
-        p.name.en,
-        p.category,
-        p.compatibleModels.join('|'),
-        p.priceToman ?? Math.round(p.priceUsd * 65000),
-        p.priceUsd,
-        p.callForPrice ? 'YES' : 'NO',
-        p.stockCount,
-      ])
+      [
+        'OEM Code',
+        'Persian Name',
+        'Turkish Name',
+        'English Name',
+        'Category',
+        'Models',
+        'Price (IRT)',
+        'Price (IRR)',
+        'Price (USD)',
+        'Price (TRY)',
+        'Call for Price',
+        'Stock',
+      ],
+      filteredCatalog.map((p) => {
+        const resolved = resolvePartPrices(p, currencyRates);
+        return [
+          p.oemCode,
+          p.name.fa,
+          p.name.tr,
+          p.name.en,
+          p.category,
+          p.compatibleModels.join('|'),
+          resolved.irt,
+          resolved.irr,
+          resolved.usd.toFixed(2),
+          resolved.tryAmount.toFixed(2),
+          p.callForPrice ? 'YES' : 'NO',
+          p.stockCount,
+        ];
+      })
     );
     triggerCsvDownload(`renoarman-parts-${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
 
   const handleExportOrdersCsv = () => {
     const csv = buildCsvContent(
-      ['Order #', 'Customer', 'Mobile', 'Email', 'Address', 'Status', 'Tracking Code', 'Items Count', 'Total USD', 'Created At'],
-      orders.map((o) => [
-        o.orderId,
-        o.customerName,
-        o.customerMobile,
-        o.customerEmail,
-        o.deliveryAddress,
-        o.status,
-        o.trackingCode || '',
-        o.items.reduce((s, i) => s + i.quantity, 0),
-        o.totalUsd.toFixed(2),
-        o.createdAt,
-      ])
+      [
+        'Order #',
+        'Customer',
+        'Mobile',
+        'Email',
+        'Address',
+        'Status',
+        'Tracking Code',
+        'Items Count',
+        'Currency',
+        'Total IRT',
+        'Total IRR',
+        'Total USD',
+        'Total TRY',
+        'Created At',
+      ],
+      orders.map((o) => {
+        const rateIrt = o.exchangeRateIrt || currencyRates.usdToIrt;
+        const rateTry = o.exchangeRateTry || currencyRates.usdToTry;
+        const totIrt = o.totalIrt ?? Math.round(o.totalUsd * rateIrt);
+        const totIrr = o.totalIrr ?? totIrt * 10;
+        const totTry = o.totalTry ?? Number((o.totalUsd * rateTry).toFixed(2));
+        return [
+          o.orderId,
+          o.customerName,
+          o.customerMobile,
+          o.customerEmail,
+          o.deliveryAddress,
+          o.status,
+          o.trackingCode || '',
+          o.items.reduce((s, i) => s + i.quantity, 0),
+          o.currencyCode || 'IRT',
+          totIrt,
+          totIrr,
+          o.totalUsd.toFixed(2),
+          totTry.toFixed(2),
+          o.createdAt,
+        ];
+      })
     );
     triggerCsvDownload(`renoarman-orders-${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
@@ -919,14 +1011,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <CreditCard className="w-4 h-4 text-emerald-400" />
                   <span>{lang === 'fa' ? 'درآمد تاییدشده' : lang === 'tr' ? 'Onaylı Gelir' : 'Verified Revenue'}</span>
                 </div>
-                <div className="text-base sm:text-xl font-black font-mono text-emerald-300 truncate">
+                <div className="text-base sm:text-lg font-black font-mono tabular-nums text-emerald-300 truncate">
                   {lang === 'fa'
-                    ? `${verifiedRevenueToman.toLocaleString('fa-IR')} ت`
-                    : `$${verifiedRevenueUsd.toFixed(2)}`}
+                    ? formatCurrencyAmount(verifiedRevenueToman, 'IRT', lang)
+                    : lang === 'tr'
+                    ? formatCurrencyAmount(verifiedRevenueTry, 'TRY', lang)
+                    : formatCurrencyAmount(verifiedRevenueUsd, 'USD', lang)}
                 </div>
-                <div className="text-[10px] text-slate-400">
-                  {pendingPaymentsCount}{' '}
-                  {lang === 'fa' ? 'پرداخت در انتظار تایید' : 'pending verification'}
+                <div className="text-[10px] text-slate-400 flex flex-wrap items-center gap-1.5 truncate">
+                  <span dir="ltr" className="font-mono tabular-nums">
+                    ${verifiedRevenueUsd.toFixed(2)} · ₺{verifiedRevenueTry.toFixed(2)}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {pendingPaymentsCount}{' '}
+                    {lang === 'fa' ? 'در انتظار تایید' : 'pending'}
+                  </span>
                 </div>
               </div>
             </section>
@@ -1196,24 +1296,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <span>{lang === 'fa' ? 'بروزرسانی' : 'Refresh'}</span>
                     </button>
 
-                    {!API_CONFIG.USE_LIVE_API && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onResetCatalog();
-                          showToast(
-                            lang === 'fa'
-                              ? 'کاتالوگ به حالت پیش‌فرض کارخانه بازیابی شد.'
-                              : 'Catalog restored to factory defaults.'
-                          );
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl btn-3d-dark text-xs font-bold cursor-pointer"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5 text-[#F7C300]" />
-                        <span>{lang === 'fa' ? 'بازیابی پیش‌فرض' : 'Reset'}</span>
-                      </button>
-                    )}
-
                     <button
                       type="button"
                       onClick={openNewPartModal}
@@ -1225,14 +1307,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
 
+                {/* Official Tri-Currency Exchange Rates & Price History Audit Log */}
+                <AdminCurrencyAndHistoryPanel
+                  lang={lang}
+                  currencyRates={currencyRates}
+                  priceHistory={priceHistory}
+                  priceHistoryPagination={priceHistoryPagination}
+                  priceHistorySearch={priceHistorySearch}
+                  isLoading={isLoadingData}
+                  onSaveCurrencyRates={onSaveCurrencyRates}
+                  onSearchPriceHistory={onSearchPriceHistory}
+                  onPagePriceHistory={onPagePriceHistory}
+                  onRefreshPriceHistory={onRefreshPriceHistory}
+                  onToast={showToast}
+                  onError={showError}
+                />
+
                 <div className="space-y-3 min-w-0">
                   {filteredCatalog.map((part) => {
+                    const resolved = resolvePartPrices(part, currencyRates);
                     const draft = inlineDrafts[part.id] || {
-                      priceUsd: String(part.priceUsd),
-                      priceToman: String(part.priceToman ?? Math.round(part.priceUsd * 65000)),
+                      priceUsd: String(resolved.usd),
+                      priceToman: String(resolved.irt),
+                      priceTry: String(resolved.tryAmount),
                       stockCount: String(part.stockCount),
                       callForPrice: Boolean(part.callForPrice),
                     };
+                    const draftIrr = Math.max(0, Math.round((Number(draft.priceToman) || 0) * 10));
                     const isRowBusy = busyId === part.id;
                     const resolvedPartImg =
                       resolveUploadedPreviewImage(part.imageUrl) ||
@@ -1241,7 +1342,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     return (
                       <div
                         key={part.id}
-                        className="rounded-2xl bg-[#111622] border border-slate-800 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 min-w-0"
+                        className="rounded-2xl bg-[#111622] border border-slate-800 p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4 min-w-0"
                       >
                         <div className="flex items-center gap-3.5 min-w-0 flex-1">
                           <div className="w-16 h-16 rounded-xl bg-white p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
@@ -1287,11 +1388,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </div>
                         </div>
 
-                        {/* Inline Price, Call-for-Price & Stock Updater + Edit/Delete */}
-                        <div className="flex flex-wrap items-end gap-2.5 shrink-0 min-w-0">
+                        {/* Inline Tri-Currency Price, Call-for-Price & Stock Updater + Edit/Delete */}
+                        <div className="flex flex-wrap items-end gap-2 shrink-0 min-w-0">
                           <div className="w-28">
                             <label className="block text-[10px] text-slate-400 mb-1">
-                              {lang === 'fa' ? 'قیمت (تومان)' : 'Price (Toman)'}
+                              {lang === 'fa' ? 'تومان (IRT)' : 'IRT (Toman)'}
                             </label>
                             <input
                               type="number"
@@ -1304,8 +1405,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   [part.id]: { ...draft, priceToman: e.target.value },
                                 }))
                               }
-                              className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white focus:border-[#F7C300] focus:outline-none"
+                              className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-2 py-1.5 text-xs font-mono tabular-nums text-white focus:border-[#F7C300] focus:outline-none"
                             />
+                            <div dir="ltr" className="text-[9px] font-mono text-slate-500 mt-0.5 truncate">
+                              {draftIrr.toLocaleString('en-US')} IRR
+                            </div>
                           </div>
 
                           <div className="w-20">
@@ -1324,8 +1428,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   [part.id]: { ...draft, priceUsd: e.target.value },
                                 }))
                               }
-                              className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-2.5 py-1.5 text-xs font-mono text-white focus:border-[#F7C300] focus:outline-none"
+                              className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-2 py-1.5 text-xs font-mono tabular-nums text-white focus:border-[#F7C300] focus:outline-none"
                             />
+                            <div className="text-[9px] text-transparent select-none mt-0.5">.</div>
+                          </div>
+
+                          <div className="w-22">
+                            <label className="block text-[10px] text-slate-400 mb-1">
+                              TRY (₺)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.5"
+                              dir="ltr"
+                              value={draft.priceTry}
+                              onChange={(e) =>
+                                setInlineDrafts((prev) => ({
+                                  ...prev,
+                                  [part.id]: { ...draft, priceTry: e.target.value },
+                                }))
+                              }
+                              className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-2 py-1.5 text-xs font-mono tabular-nums text-white focus:border-[#F7C300] focus:outline-none"
+                            />
+                            <div className="text-[9px] text-transparent select-none mt-0.5">.</div>
                           </div>
 
                           <div className="w-16">
@@ -1344,11 +1470,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   [part.id]: { ...draft, stockCount: e.target.value },
                                 }))
                               }
-                              className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-2 py-1.5 text-xs font-mono text-white focus:border-[#F7C300] focus:outline-none"
+                              className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-2 py-1.5 text-xs font-mono tabular-nums text-white focus:border-[#F7C300] focus:outline-none"
                             />
+                            <div className="text-[9px] text-transparent select-none mt-0.5">.</div>
                           </div>
 
-                          <label className="flex items-center gap-1.5 rounded-lg bg-[#090C12] border border-slate-700 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 cursor-pointer select-none">
+                          <label className="flex items-center gap-1.5 rounded-lg bg-[#090C12] border border-slate-700 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 cursor-pointer select-none mb-3.5">
                             <input
                               type="checkbox"
                               checked={draft.callForPrice}
@@ -1374,14 +1501,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 const res = await onUpdatePriceStock(part, {
                                   priceUsd: Number(draft.priceUsd),
                                   priceToman: Number(draft.priceToman),
+                                  priceTry: Number(draft.priceTry),
                                   stockCount: Number(draft.stockCount),
                                   callForPrice: draft.callForPrice,
                                 });
                                 if (res.ok) {
                                   showToast(
                                     lang === 'fa'
-                                      ? `قیمت و موجودی ${part.oemCode} بروزرسانی شد.`
-                                      : `Updated price & stock for ${part.oemCode}.`
+                                      ? `قیمت سه‌ارزی و موجودی ${part.oemCode} بروزرسانی شد.`
+                                      : `Updated tri-currency price & stock for ${part.oemCode}.`
                                   );
                                 } else {
                                   showError(res.error || 'Failed to update price/stock.');
@@ -1391,7 +1519,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               }
                             }}
                             aria-label={`Save price and stock for ${part.oemCode}`}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg btn-3d-amber text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg btn-3d-amber text-xs font-extrabold cursor-pointer disabled:opacity-50 mb-3.5"
                           >
                             <Save className="w-3.5 h-3.5" />
                             <span>{lang === 'fa' ? 'ذخیره' : 'Save'}</span>
@@ -1401,7 +1529,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             type="button"
                             onClick={() => openEditPartModal(part)}
                             aria-label={`Edit ${part.oemCode}`}
-                            className="p-2 rounded-lg btn-3d-dark cursor-pointer"
+                            className="p-2 rounded-lg btn-3d-dark cursor-pointer mb-3.5"
                           >
                             <Edit3 className="w-3.5 h-3.5 text-[#F7C300]" />
                           </button>
@@ -1428,7 +1556,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               }
                             }}
                             aria-label={`Delete ${part.oemCode}`}
-                            className="p-2 rounded-lg bg-rose-950/60 hover:bg-rose-900 border border-rose-700/50 text-rose-300 cursor-pointer disabled:opacity-50"
+                            className="p-2 rounded-lg bg-rose-950/60 hover:bg-rose-900 border border-rose-700/50 text-rose-300 cursor-pointer disabled:opacity-50 mb-3.5"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1677,9 +1805,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 </span>
                               ))}
                             </div>
-                            <span className="font-mono font-black text-sm text-[#F7C300]">
-                              {formatPriceByLanguage(order.totalUsd, lang)}
-                            </span>
+                            <div className="text-end space-y-0.5">
+                              <div className="font-mono font-black text-sm text-[#F7C300] tabular-nums">
+                                {(() => {
+                                  const rateIrt = order.exchangeRateIrt || DEFAULT_USD_TO_IRT_RATE;
+                                  const rateTry = order.exchangeRateTry || DEFAULT_USD_TO_TRY_RATE;
+                                  const totIrt = order.totalIrt ?? Math.round(order.totalUsd * rateIrt);
+                                  const totIrr = order.totalIrr ?? totIrt * 10;
+                                  const totTry = order.totalTry ?? Number((order.totalUsd * rateTry).toFixed(2));
+                                  const cur = order.currencyCode || (lang === 'fa' ? 'IRT' : lang === 'tr' ? 'TRY' : 'USD');
+                                  return (
+                                    <>
+                                      <span>
+                                        {cur === 'IRT'
+                                          ? formatCurrencyAmount(totIrt, 'IRT', lang)
+                                          : cur === 'IRR'
+                                          ? formatCurrencyAmount(totIrr, 'IRR', lang)
+                                          : cur === 'TRY'
+                                          ? formatCurrencyAmount(totTry, 'TRY', lang)
+                                          : formatCurrencyAmount(order.totalUsd, 'USD', lang)}
+                                      </span>
+                                      <span className="ms-1.5 text-[10px] text-slate-400">({cur})</span>
+                                    </>
+                                  );
+                                })()}
+                              </div>
+                              <div dir="ltr" className="text-[10px] font-mono text-slate-400 tabular-nums">
+                                ${(order.totalUsd ?? 0).toFixed(2)} ·{' '}
+                                {(order.totalIrt ?? Math.round(order.totalUsd * (order.exchangeRateIrt || DEFAULT_USD_TO_IRT_RATE))).toLocaleString('en-US')} IRT · ₺
+                                {(order.totalTry ?? Number((order.totalUsd * (order.exchangeRateTry || DEFAULT_USD_TO_TRY_RATE)).toFixed(2))).toFixed(2)}
+                              </div>
+                            </div>
                           </div>
                         </div>
                       );
@@ -1730,6 +1886,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <AdminPaymentsTab
                 lang={lang}
                 payments={payments}
+                summary={{
+                  verifiedRevenueToman,
+                  verifiedRevenueIrr,
+                  verifiedRevenueUsd,
+                  verifiedRevenueTry,
+                  pendingCount: pendingPaymentsCount,
+                  approvedCount: paymentsSummary.approvedCount,
+                }}
                 statusFilter={paymentsStatusFilter}
                 searchQuery={paymentsSearch}
                 isLoading={isLoadingData}
@@ -2337,9 +2501,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
-                  <label className="block font-bold text-slate-300 mb-1">Price (Toman)</label>
+                  <label className="block font-bold text-slate-300 mb-1">Price (IRT Toman)</label>
                   <input
                     type="number"
                     min={0}
@@ -2351,8 +2515,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         priceToman: Number(e.target.value),
                       })
                     }
-                    className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-3 py-2 font-mono text-white"
+                    className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-3 py-2 font-mono tabular-nums text-white"
                   />
+                  <div dir="ltr" className="text-[10px] font-mono text-slate-400 mt-1">
+                    {Math.round((editingPart.priceToman ?? 0) * 10).toLocaleString('en-US')} IRR
+                  </div>
                 </div>
                 <div>
                   <label className="block font-bold text-slate-300 mb-1">Price (USD $) *</label>
@@ -2368,13 +2535,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         priceUsd: Number(e.target.value),
                       })
                     }
-                    className={`w-full rounded-lg bg-[#090C12] border px-3 py-2 font-mono text-white ${
+                    className={`w-full rounded-lg bg-[#090C12] border px-3 py-2 font-mono tabular-nums text-white ${
                       modalFieldErrors.priceUsd ? 'border-rose-500' : 'border-slate-700'
                     }`}
                   />
                   {modalFieldErrors.priceUsd && (
                     <p className="mt-1 text-[11px] text-rose-400">{modalFieldErrors.priceUsd}</p>
                   )}
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-300 mb-1">Price (TRY ₺)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    dir="ltr"
+                    value={
+                      editingPart.priceTry ??
+                      Number((editingPart.priceUsd * currencyRates.usdToTry).toFixed(2))
+                    }
+                    onChange={(e) =>
+                      setEditingPart({
+                        ...editingPart,
+                        priceTry: Number(e.target.value),
+                      })
+                    }
+                    className="w-full rounded-lg bg-[#090C12] border border-slate-700 px-3 py-2 font-mono tabular-nums text-white"
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-slate-300 mb-1">Stock Qty *</label>
@@ -2390,7 +2577,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         stockCount: Number(e.target.value),
                       })
                     }
-                    className={`w-full rounded-lg bg-[#090C12] border px-3 py-2 font-mono text-white ${
+                    className={`w-full rounded-lg bg-[#090C12] border px-3 py-2 font-mono tabular-nums text-white ${
                       modalFieldErrors.stockCount ? 'border-rose-500' : 'border-slate-700'
                     }`}
                   />
@@ -2580,6 +2767,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           catalog={catalog}
           categories={categories}
           vehicles={vehicles}
+          currencyRates={currencyRates}
           onClose={() => setIsBulkPricingOpen(false)}
           onApplyBulkPricing={onBulkUpdatePricing}
           onToast={showToast}

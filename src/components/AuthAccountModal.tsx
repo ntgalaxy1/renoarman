@@ -10,6 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CurrencyCode,
+  CurrencyRates,
   CustomerAccount,
   CustomerOrder,
   Language,
@@ -18,13 +20,13 @@ import {
 } from '../types/store';
 import { UIStrings } from '../data/translations';
 import {
-  formatPriceByLanguage,
   validateForgotPasswordInput,
   validateLoginInput,
   validateProfileUpdateInput,
   validateRegistrationInput,
   validateResetPasswordInput,
 } from '../utils/storeLogic';
+import { formatCurrencyAmount, pickAmountByCurrency } from '../utils/currencyLogic';
 import { ApiAuthResponse, ApiMessageResponse } from '../services/apiService';
 
 export type AuthTab = 'register' | 'login' | 'forgot';
@@ -33,6 +35,8 @@ interface AuthAccountModalProps {
   isOpen: boolean;
   initialTab?: AuthTab;
   lang: Language;
+  currency: CurrencyCode;
+  currencyRates: CurrencyRates;
   t: UIStrings;
   currentUser: CustomerAccount | null;
   orders: CustomerOrder[];
@@ -53,6 +57,8 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
   isOpen,
   initialTab = 'register',
   lang,
+  currency,
+  currencyRates,
   t,
   currentUser,
   orders,
@@ -178,9 +184,6 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
       if (!res.ok && res.error) {
         setForgotError(res.error);
         return;
-      }
-      if (res.previewResetToken) {
-        setResetToken(res.previewResetToken);
       }
       setForgotSuccess(res.message || t.resetSuccessMsg);
     } finally {
@@ -431,30 +434,50 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
                 <p className="text-xs text-slate-500">{t.noOrdersText}</p>
               ) : (
                 <div className="space-y-3">
-                  {userOrders.map((order) => (
-                    <div
-                      key={order.orderId}
-                      className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 sm:p-4 text-xs space-y-2 min-w-0"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-mono font-bold text-slate-900">
-                          {order.orderId}
-                        </span>
-                        <span className="text-emerald-700 font-medium">
-                          {t.orderStatusConfirmed}
-                        </span>
+                  {userOrders.map((order) => {
+                    const orderCur: CurrencyCode = order.currencyCode || currency;
+                    const irt = order.totalIrt ?? Math.round(order.totalUsd * currencyRates.usdToIrt);
+                    const irr = order.totalIrr ?? irt * 10;
+                    const tryVal = order.totalTry ?? Number((order.totalUsd * currencyRates.usdToTry).toFixed(2));
+                    const primaryAmt = pickAmountByCurrency(
+                      { usd: order.totalUsd, irt, irr, tryAmount: tryVal },
+                      orderCur
+                    );
+                    return (
+                      <div
+                        key={order.orderId}
+                        className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 sm:p-4 text-xs space-y-2 min-w-0"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-slate-900">
+                            {order.orderId}
+                          </span>
+                          <span className="text-emerald-700 font-semibold uppercase text-[11px]">
+                            {order.status}
+                          </span>
+                        </div>
+                        <div className="text-slate-600">{order.deliveryAddress}</div>
+                        <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-900">
+                          <span>
+                            {order.items.reduce((sum, i) => sum + i.quantity, 0)} OEM Parts ({orderCur})
+                          </span>
+                          <span className="font-mono tabular-nums">
+                            {formatCurrencyAmount(primaryAmt, orderCur, lang)}
+                          </span>
+                        </div>
+                        <div
+                          dir="ltr"
+                          className="text-[10.5px] font-mono tabular-nums text-slate-500 flex flex-wrap justify-end gap-x-2"
+                        >
+                          <span>{formatCurrencyAmount(irt, 'IRT', lang)}</span>
+                          <span>·</span>
+                          <span>{formatCurrencyAmount(order.totalUsd, 'USD', lang)}</span>
+                          <span>·</span>
+                          <span>{formatCurrencyAmount(tryVal, 'TRY', lang)}</span>
+                        </div>
                       </div>
-                      <div className="text-slate-600">{order.deliveryAddress}</div>
-                      <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-900">
-                        <span>
-                          {order.items.reduce((sum, i) => sum + i.quantity, 0)} OEM Parts
-                        </span>
-                        <span className="font-mono tabular-nums">
-                          {formatPriceByLanguage(order.totalUsd, lang)}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

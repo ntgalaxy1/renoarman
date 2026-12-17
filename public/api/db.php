@@ -381,6 +381,7 @@ function ensureDatabaseSchema(PDO $pdo): void
             specs_json JSON NOT NULL,
             price DECIMAL(14,2) NOT NULL DEFAULT 0.00,
             price_toman BIGINT UNSIGNED DEFAULT NULL,
+            price_try DECIMAL(14,2) DEFAULT NULL,
             is_call_for_price TINYINT(1) NOT NULL DEFAULT 0,
             stock_qty INT NOT NULL DEFAULT 0,
             featured_priority SMALLINT UNSIGNED NOT NULL DEFAULT 100,
@@ -411,10 +412,16 @@ function ensureDatabaseSchema(PDO $pdo): void
         "CREATE TABLE IF NOT EXISTS part_price_history (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             part_id BIGINT UNSIGNED NOT NULL,
+            oem_code VARCHAR(64) NOT NULL DEFAULT '',
             old_price DECIMAL(14,2) NOT NULL DEFAULT 0.00,
             new_price DECIMAL(14,2) NOT NULL DEFAULT 0.00,
             old_price_toman BIGINT UNSIGNED DEFAULT NULL,
             new_price_toman BIGINT UNSIGNED DEFAULT NULL,
+            old_price_try DECIMAL(14,2) DEFAULT NULL,
+            new_price_try DECIMAL(14,2) DEFAULT NULL,
+            old_call_for_price TINYINT(1) NOT NULL DEFAULT 0,
+            new_call_for_price TINYINT(1) NOT NULL DEFAULT 0,
+            currency_context VARCHAR(32) NOT NULL DEFAULT 'USD',
             changed_by VARCHAR(191) NOT NULL,
             change_reason VARCHAR(255) NOT NULL DEFAULT '',
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -427,6 +434,21 @@ function ensureDatabaseSchema(PDO $pdo): void
               ON DELETE CASCADE ON UPDATE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
+        "CREATE TABLE IF NOT EXISTS currency_settings (
+            id TINYINT UNSIGNED NOT NULL DEFAULT 1,
+            base_currency ENUM('USD','IRT','TRY') NOT NULL DEFAULT 'USD',
+            usd_to_irt_rate DECIMAL(14,2) NOT NULL DEFAULT 65000.00,
+            usd_to_try_rate DECIMAL(10,4) NOT NULL DEFAULT 34.5000,
+            irt_to_irr_multiplier TINYINT UNSIGNED NOT NULL DEFAULT 10,
+            pricing_note_fa VARCHAR(255) NOT NULL DEFAULT 'قیمت‌ها با نرخ رسمی روز فروشگاه محاسبه شده و در فاکتور نهایی تثبیت می‌شوند.',
+            pricing_note_tr VARCHAR(255) NOT NULL DEFAULT 'Fiyatlar güncel mağaza kuru ile şeffaf olarak hesaplanır ve siparişte sabitlenir.',
+            pricing_note_en VARCHAR(255) NOT NULL DEFAULT 'Prices are calculated transparently using live store rates and locked at checkout.',
+            updated_by VARCHAR(191) NOT NULL DEFAULT 'system',
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+
         "CREATE TABLE IF NOT EXISTS orders (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             order_code VARCHAR(32) NOT NULL,
@@ -437,10 +459,18 @@ function ensureDatabaseSchema(PDO $pdo): void
             delivery_address TEXT NOT NULL,
             delivery_method ENUM('standard','express') NOT NULL DEFAULT 'standard',
             payment_method ENUM('online','cod','bank_transfer') NOT NULL DEFAULT 'online',
+            currency_code ENUM('IRT','IRR','USD','TRY') NOT NULL DEFAULT 'IRT',
+            exchange_rate_irt DECIMAL(14,2) NOT NULL DEFAULT 65000.00,
+            exchange_rate_try DECIMAL(10,4) NOT NULL DEFAULT 34.5000,
             tracking_code VARCHAR(80) DEFAULT NULL,
             subtotal DECIMAL(14,2) NOT NULL DEFAULT 0.00,
             shipping DECIMAL(14,2) NOT NULL DEFAULT 0.00,
             total DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+            subtotal_irt BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            shipping_irt BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            total_irt BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            total_irr BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            total_try DECIMAL(14,2) NOT NULL DEFAULT 0.00,
             status ENUM('pending','paid','confirmed','preparing','processing','shipped','delivered','cancelled') NOT NULL DEFAULT 'pending',
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -448,6 +478,7 @@ function ensureDatabaseSchema(PDO $pdo): void
             UNIQUE KEY uniq_orders_code (order_code),
             KEY idx_orders_user_created (user_id, created_at),
             KEY idx_orders_status_created (status, created_at),
+            KEY idx_orders_currency_created (currency_code, created_at),
             CONSTRAINT fk_orders_user
               FOREIGN KEY (user_id) REFERENCES users (id)
               ON DELETE RESTRICT ON UPDATE CASCADE
@@ -464,6 +495,10 @@ function ensureDatabaseSchema(PDO $pdo): void
             title_en VARCHAR(220) NOT NULL,
             unit_price DECIMAL(14,2) NOT NULL,
             line_total DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+            unit_price_irt BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            unit_price_try DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+            line_total_irt BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            line_total_try DECIMAL(14,2) NOT NULL DEFAULT 0.00,
             quantity INT UNSIGNED NOT NULL DEFAULT 1,
             PRIMARY KEY (id),
             KEY idx_order_items_order (order_id),
@@ -483,8 +518,11 @@ function ensureDatabaseSchema(PDO $pdo): void
             user_id BIGINT UNSIGNED DEFAULT NULL,
             reference_code VARCHAR(64) NOT NULL,
             tracking_code VARCHAR(80) NOT NULL DEFAULT '',
+            currency_code ENUM('IRT','IRR','USD','TRY') NOT NULL DEFAULT 'IRT',
             amount_toman BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            amount_irr BIGINT UNSIGNED NOT NULL DEFAULT 0,
             amount_usd DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+            amount_try DECIMAL(14,2) NOT NULL DEFAULT 0.00,
             payment_method ENUM('online_gateway','card_to_card','cod') NOT NULL DEFAULT 'online_gateway',
             receipt_url VARCHAR(255) DEFAULT NULL,
             payer_name VARCHAR(120) NOT NULL DEFAULT '',
@@ -602,8 +640,11 @@ function ensureDatabaseSchema(PDO $pdo): void
         if (dbColumnExists($pdo, 'parts', 'image_webp') && !dbColumnExists($pdo, 'parts', 'image_path')) {
             $pdo->exec('ALTER TABLE parts CHANGE COLUMN image_webp image_path VARCHAR(255) DEFAULT NULL');
         }
+        if (!dbColumnExists($pdo, 'parts', 'price_try')) {
+            $pdo->exec('ALTER TABLE parts ADD COLUMN price_try DECIMAL(14,2) DEFAULT NULL AFTER price_toman');
+        }
         if (!dbColumnExists($pdo, 'parts', 'is_call_for_price')) {
-            $pdo->exec('ALTER TABLE parts ADD COLUMN is_call_for_price TINYINT(1) NOT NULL DEFAULT 0 AFTER price_toman');
+            $pdo->exec('ALTER TABLE parts ADD COLUMN is_call_for_price TINYINT(1) NOT NULL DEFAULT 0 AFTER price_try');
         }
         if (!dbColumnExists($pdo, 'parts', 'is_featured')) {
             $pdo->exec('ALTER TABLE parts ADD COLUMN is_featured TINYINT(1) NOT NULL DEFAULT 0 AFTER svg_diagram_type');
@@ -616,6 +657,94 @@ function ensureDatabaseSchema(PDO $pdo): void
         }
         $pdo->exec('ALTER TABLE parts MODIFY COLUMN category VARCHAR(120) NOT NULL');
         $pdo->exec('ALTER TABLE parts MODIFY COLUMN price DECIMAL(14,2) NOT NULL DEFAULT 0.00');
+
+        // Upgrade part_price_history for tri-currency audit trails
+        if (!dbColumnExists($pdo, 'part_price_history', 'oem_code')) {
+            $pdo->exec("ALTER TABLE part_price_history ADD COLUMN oem_code VARCHAR(64) NOT NULL DEFAULT '' AFTER part_id");
+        }
+        if (!dbColumnExists($pdo, 'part_price_history', 'old_price_try')) {
+            $pdo->exec('ALTER TABLE part_price_history ADD COLUMN old_price_try DECIMAL(14,2) DEFAULT NULL AFTER new_price_toman');
+        }
+        if (!dbColumnExists($pdo, 'part_price_history', 'new_price_try')) {
+            $pdo->exec('ALTER TABLE part_price_history ADD COLUMN new_price_try DECIMAL(14,2) DEFAULT NULL AFTER old_price_try');
+        }
+        if (!dbColumnExists($pdo, 'part_price_history', 'old_call_for_price')) {
+            $pdo->exec('ALTER TABLE part_price_history ADD COLUMN old_call_for_price TINYINT(1) NOT NULL DEFAULT 0 AFTER new_price_try');
+        }
+        if (!dbColumnExists($pdo, 'part_price_history', 'new_call_for_price')) {
+            $pdo->exec('ALTER TABLE part_price_history ADD COLUMN new_call_for_price TINYINT(1) NOT NULL DEFAULT 0 AFTER old_call_for_price');
+        }
+        if (!dbColumnExists($pdo, 'part_price_history', 'currency_context')) {
+            $pdo->exec("ALTER TABLE part_price_history ADD COLUMN currency_context VARCHAR(32) NOT NULL DEFAULT 'USD' AFTER new_call_for_price");
+        } else {
+            $pdo->exec("ALTER TABLE part_price_history MODIFY COLUMN currency_context VARCHAR(32) NOT NULL DEFAULT 'USD'");
+        }
+
+        // Upgrade orders, order_items, and payments for full tri-currency (IRT / IRR / USD / TRY) persistence
+        if (!dbColumnExists($pdo, 'orders', 'currency_code')) {
+            $pdo->exec("ALTER TABLE orders ADD COLUMN currency_code ENUM('IRT','IRR','USD','TRY') NOT NULL DEFAULT 'IRT' AFTER payment_method");
+        }
+        if (!dbColumnExists($pdo, 'orders', 'exchange_rate_irt')) {
+            $pdo->exec('ALTER TABLE orders ADD COLUMN exchange_rate_irt DECIMAL(14,2) NOT NULL DEFAULT 65000.00 AFTER currency_code');
+        }
+        if (!dbColumnExists($pdo, 'orders', 'exchange_rate_try')) {
+            $pdo->exec('ALTER TABLE orders ADD COLUMN exchange_rate_try DECIMAL(10,4) NOT NULL DEFAULT 34.5000 AFTER exchange_rate_irt');
+        }
+        if (!dbColumnExists($pdo, 'orders', 'subtotal_irt')) {
+            $pdo->exec('ALTER TABLE orders ADD COLUMN subtotal_irt BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER total');
+        }
+        if (!dbColumnExists($pdo, 'orders', 'shipping_irt')) {
+            $pdo->exec('ALTER TABLE orders ADD COLUMN shipping_irt BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER subtotal_irt');
+        }
+        if (!dbColumnExists($pdo, 'orders', 'total_irt')) {
+            $pdo->exec('ALTER TABLE orders ADD COLUMN total_irt BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER shipping_irt');
+        }
+        if (!dbColumnExists($pdo, 'orders', 'total_irr')) {
+            $pdo->exec('ALTER TABLE orders ADD COLUMN total_irr BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER total_irt');
+        }
+        if (!dbColumnExists($pdo, 'orders', 'total_try')) {
+            $pdo->exec('ALTER TABLE orders ADD COLUMN total_try DECIMAL(14,2) NOT NULL DEFAULT 0.00 AFTER total_irr');
+        }
+        if (!dbConstraintOrIndexExists($pdo, 'orders', 'idx_orders_currency_created')) {
+            $pdo->exec('ALTER TABLE orders ADD KEY idx_orders_currency_created (currency_code, created_at)');
+        }
+
+        if (!dbColumnExists($pdo, 'order_items', 'unit_price_irt')) {
+            $pdo->exec('ALTER TABLE order_items ADD COLUMN unit_price_irt BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER line_total');
+        }
+        if (!dbColumnExists($pdo, 'order_items', 'unit_price_try')) {
+            $pdo->exec('ALTER TABLE order_items ADD COLUMN unit_price_try DECIMAL(14,2) NOT NULL DEFAULT 0.00 AFTER unit_price_irt');
+        }
+        if (!dbColumnExists($pdo, 'order_items', 'line_total_irt')) {
+            $pdo->exec('ALTER TABLE order_items ADD COLUMN line_total_irt BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER unit_price_try');
+        }
+        if (!dbColumnExists($pdo, 'order_items', 'line_total_try')) {
+            $pdo->exec('ALTER TABLE order_items ADD COLUMN line_total_try DECIMAL(14,2) NOT NULL DEFAULT 0.00 AFTER line_total_irt');
+        }
+
+        if (!dbColumnExists($pdo, 'payments', 'currency_code')) {
+            $pdo->exec("ALTER TABLE payments ADD COLUMN currency_code ENUM('IRT','IRR','USD','TRY') NOT NULL DEFAULT 'IRT' AFTER tracking_code");
+        }
+        if (!dbColumnExists($pdo, 'payments', 'amount_irr')) {
+            $pdo->exec('ALTER TABLE payments ADD COLUMN amount_irr BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER amount_toman');
+        }
+        if (!dbColumnExists($pdo, 'payments', 'amount_try')) {
+            $pdo->exec('ALTER TABLE payments ADD COLUMN amount_try DECIMAL(14,2) NOT NULL DEFAULT 0.00 AFTER amount_usd');
+        }
+
+        // Ensure default singleton currency_settings row exists
+        $pdo->exec(
+            "INSERT IGNORE INTO currency_settings (
+                id, base_currency, usd_to_irt_rate, usd_to_try_rate, irt_to_irr_multiplier,
+                pricing_note_fa, pricing_note_tr, pricing_note_en, updated_by
+             ) VALUES (
+                1, 'USD', 65000.00, 34.5000, 10,
+                'قیمت‌ها با نرخ رسمی روز فروشگاه محاسبه شده و در فاکتور نهایی تثبیت می‌شوند.',
+                'Fiyatlar güncel mağaza kuru ile şeffaf olarak hesaplanır ve siparişte sabitlenir.',
+                'Prices are calculated transparently using live store rates and locked at checkout.',
+                'system'
+             )"
+        );
     } catch (Throwable $e) {
         error_log('[RENOARMAN ensureDatabaseSchema migrate] ' . $e->getMessage());
     }
@@ -777,26 +906,26 @@ function seedInitialCatalogIfEmpty(PDO $pdo): void
                     'INSERT IGNORE INTO parts (
                         vehicle_id, category_id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
                         name_fa, name_tr, name_en, description_fa, description_tr, description_en,
-                        origin_fa, origin_tr, origin_en, specs_json, price, price_toman,
+                        origin_fa, origin_tr, origin_en, specs_json, price, price_toman, price_try,
                         is_call_for_price, stock_qty, featured_priority, image_path, svg_diagram_type, is_featured, is_active
                      ) VALUES (
                         :vehicle_id, :category_id, :slug, :oem_code, :xref, :category, :models, :engines,
                         :name_fa, :name_tr, :name_en, :desc_fa, :desc_tr, :desc_en,
-                        :origin_fa, :origin_tr, :origin_en, :specs_json, :price, :price_toman,
+                        :origin_fa, :origin_tr, :origin_en, :specs_json, :price, :price_toman, :price_try,
                         0, :stock_qty, :priority, :image_path, :diagram, 1, 1
                      )'
                 );
 
                 $starterParts = [
-                    ['megane', 'ignition', 'ren-8200568671', '8200568671', '7700875000,2244800Q0A,224018760R', 'megane,l90,sandero,stepway,symbol,duster,fluence,scala', 'K4M 1.6 16V,F4R 2.0 16V,M4R 2.0 16V', 'شمع رنو مگان', 'Renault Megane Orijinal İridyum Ateşleme Bujisi', 'Genuine Renault Megane Laser Iridium Spark Plug', 'شمع ایریدیوم سوزنی و کوئل جرقه‌زنی دقیق فابریک موتور K4M و F4R رنو مگان، ال ۹۰، ساندرو، استپوی و سیمبل.', 'Yüksek ısıya dayanıklı orijinal lazer iridyum Renault Megane ateşleme bujisi.', 'High-output laser iridium spark plug engineered for Renault Megane, L90, Sandero, Stepway, and Symbol engines.', 'اصلی فرانسه (Renault / NGK OEM)', 'Orijinal Fransa (Mais / NGK)', 'Made in France (Renault / NGK OEM)', '[{"label":{"fa":"فاصله دهانه شمع","tr":"Buji Tırnak Aralığı","en":"Electrode Gap"},"value":"0.9 mm Iridium-Platinum"}]', '24.00', 850000, 38, 190, '/assets/renault/prod_megane_sparkplug.webp', 'ignition'],
-                    ['megane', 'body', 'ren-963010191r', '963010191R', '963020183R,7701477251', 'megane,fluence,scala,symbol,safrane', 'K4M 1.6 16V,F4R 2.0 16V', 'آینه بغل مگان', 'Renault Megane Elektrikli Isıtmalı Yan Ayna Komple', 'Renault Megane Heated Power Side Wing Mirror Assembly', 'آینه بغل کامل برقی رنو مگان، فلوئنس و اسکالا با گرم‌کن شیشه ضدبخار و سنسور دمای محیط.', 'Elektrikli ayarlanabilir, ısıtmalı camlı orijinal Renault Megane komple yan ayna.', 'Complete electric side mirror assembly for Renault Megane, Fluence, and Scala featuring heated glass.', 'اصلی فرانسه / ترکیه (Renault Mais)', 'Orijinal Mais Üretimi', 'Renault Mais OEM Genuine', '[{"label":{"fa":"مکانیزم تنظیم","tr":"Ayar Mekanizması","en":"Adjustment"},"value":"Electric Motor + Heated Glass"}]', '68.00', 2900000, 16, 180, '/assets/renault/prod_megane_mirror.webp', 'alternator'],
-                    ['sandero', 'filters', 'ren-152089599r', '152089599R', '8200768913,165467674R', 'sandero,stepway,l90,symbol,megane,duster,captur,koleos', 'K4M 1.6 16V,H4M 1.6 SCe', 'فیلتر روغن ساندرو', 'Renault Sandero / Stepway Orijinal Çekvalfli Yağ Filtresi', 'Genuine Renault Sandero & Stepway Spin-On Oil Filter', 'فیلتر روغن سوپاپ‌دار اصلی رنو ساندرو، استپوی، ال ۹۰ و سیمبل ساخت Purflux فرانسه.', 'Çekvalfli orijinal Purflux / Mais yağ filtresi; Sandero, Stepway ve L90 motorlar için.', 'Anti-drainback genuine Purflux spin-on oil filter for Renault Sandero, Stepway, L90, and Megane.', 'اصلی فرانسه (Purflux / Renault OEM)', 'Fransa Orijinal (Purflux / Mais)', 'Made in France (Purflux OEM)', '[{"label":{"fa":"رزوه فیلتر روغن","tr":"Yağ Filtresi Diş","en":"Thread"},"value":"M20 x 1.5"}]', '46.00', 470000, 64, 170, '/assets/renault/prod_sandero_filter.webp', 'filters'],
-                    ['l90', 'brakes', 'ren-402060010r', '402060010R', '410607115R,402064151R', 'l90,sandero,stepway,symbol,megane,talisman,koleos,safrane', 'K4M 1.6 16V,M5Mt 1.6 TCe', 'دیسک ترمز ال ۹۰', 'Renault L90 / Symbol Ön Havalandırmalı Fren Diski', 'Ventilated Front Brake Rotor Disc (Renault L90 & Sandero)', 'دیسک ترمز جلو خنک‌شونده آلیاژ کربن بالا ضد تاب‌برداشتن مخصوص رنو ال ۹۰ و ساندرو.', 'Yüksek karbonlu çift katmanlı orijinal Renault ön havalandırmalı fren diski.', 'High-carbon ventilated front brake rotor disc engineered for zero thermal warping.', 'اصلی فرانسه (Renault Genuine)', 'Avrupa OEM (Mais Spec)', 'EU OEM Spec (France / Spain)', '[{"label":{"fa":"قطر دیسک","tr":"Disk Çapı","en":"Rotor Diameter"},"value":"280–296 mm Ventilated"}]', '164.00', 2800000, 24, 160, '/assets/renault/prod_l90_disc.webp', 'brakes'],
-                    ['l90', 'suspension', 'ren-543020058r', '543020058R', '543024726R,8200811407', 'l90,sandero,stepway,duster,symbol,koleos,captur', 'K4M 1.6 16V,F4R 2.0 16V', 'کمک فنر جلو ال ۹۰', 'Renault L90 / Stepway & Duster Gazlı Ön Amortisör', 'Front Gas-Pressurized Shock Absorber Strut (L90 & Duster)', 'کمک‌فنر جلو گازی-روغنی فشار قوی اصلی تندر ۹۰، ساندرو، استپوی و داستر.', 'Ağır yol koşullarına dayanıklı gazlı ön amortisör; L90, Stepway ve Duster uyumlu.', 'Heavy-duty nitrogen gas-charged twin-tube front shock absorber strut.', 'اصلی فرانسه / رومانی (Renault OEM)', 'Orijinal Mais / Monroe OEM', 'Renault OEM Genuine', '[{"label":{"fa":"نوع عملکرد","tr":"Amortisör Tipi","en":"Damping"},"value":"Twin-Tube Gas Pressurized"}]', '129.00', 3200000, 19, 150, '/assets/renault/prod_l90_shock.webp', 'suspension'],
-                    ['megane', 'body', 'ren-260109807r', '260109807R', '260605636R,7701063218', 'megane,talisman,fluence,safrane,scala,koleos,captur', 'K4M 1.6 16V,F4R 2.0 16V', 'چراغ جلو رنو مگان', 'Renault Megane Mercekli Komple Ön Far Lambası', 'Renault Megane Projector Headlamp Assembly (OEM Valeo)', 'چراغ جلو کامل لنزدار فابریک رنو مگان و فلوئنس با طلق پلی‌کربنات ضد زردشدگی.', 'UV korumalı polikarbonat camlı orijinal Valeo Renault Megane ön far.', 'Genuine Valeo optical projector headlight assembly with UV-coated polycarbonate lens.', 'اصلی فرانسه (Valeo Original)', 'Fransa Orijinal (Valeo / Mais)', 'Made in France (Valeo OEM)', '[{"label":{"fa":"سیستم اپتیکال","tr":"Optik Sistem","en":"Optics"},"value":"Ellipsoidal Projector + LED DRL"}]', '112.00', 4500000, 14, 140, '/assets/renault/prod_megane_headlight.webp', 'alternator'],
-                    ['l90', 'engine', 'ren-130c17529r', '130C17529R', '7701477023,130C13191R', 'l90,sandero,stepway,megane,duster,symbol,fluence,scala', 'K4M 1.6 16V,F4R 2.0 16V', 'کیت کامل تسمه تایم و واترپمپ اصلی رنو', 'Orijinal Renault Triger Kayışı ve Devirdaim Pompası Seti', 'Genuine Renault OEM Timing Belt & Water Pump Kit', 'شامل تسمه تایم ۱۳۲ دندانه تفلون، هرزگردهای فولادی و واترپمپ اصلی موتور K4M.', '132 dişli güçlendirilmiş triger kayışı ve K4M motor uyumlu orijinal su pompası seti.', 'Includes 132-tooth reinforced PTFE timing belt, tensioner pulleys, and water pump.', 'اصلی فرانسه (Renault Genuine Parts)', 'Fransa Üretimi (Mais Orijinal)', 'Made in France (Renault Genuine)', '[{"label":{"fa":"تعداد دندانه","tr":"Diş Sayısı","en":"Teeth"},"value":"132 Teeth / 27.0 mm"}]', '138.00', 3850000, 24, 130, '/assets/renault/prod_timing_belt.webp', 'timing'],
-                    ['talisman', 'transmission', 'ren-302057505r', '302057505R', '7701479062,306206219R', 'talisman,captur,megane,koleos,fluence,safrane,scala', 'DC4 6DCT250 EDC,DW5 7DCT300 EDC', 'کیت کلاچ دوبل و گیربکس اتوماتیک EDC رنو', 'Renault EDC Otomatik Şanzıman Çift Kavrama ve Rulman Seti', 'EDC Dual-Clutch Pack & Transmission Actuator Kit', 'مجموعه کلاچ خشک دوبل ۶ و ۷ سرعته اتوماتیک گیربکس تالیسمان، کپچر، مگان و کولئوس.', 'EDC 6 ve 7 ileri çift kavramalı şanzımanlar için komple kavrama seti.', 'Complete dry dual-clutch drum assembly with engagement forks and actuator bearings.', 'اصلی آلمان / فرانسه (LuK / Renault OEM)', 'Almanya Üretimi (LuK / Mais)', 'Made in Germany (LuK / Renault OEM)', '[{"label":{"fa":"سازگاری گیربکس","tr":"Uyumlu Şanzıman","en":"Transmission"},"value":"Renault EDC DC4 / DW5"}]', '495.00', 18900000, 9, 120, '/assets/renault/prod_edc_clutch.webp', 'clutch'],
-                    ['l90', 'filters', 'ren-214100063r', '214100063R', '8200735039,214104318R', 'l90,sandero,stepway,duster,symbol,talisman,koleos,fluence,safrane,scala,captur', 'K4M 1.6 16V,F4R 2.0 16V', 'پنل کنترل تهویه و رادیاتور کولر اصلی رنو', 'Renault Dijital Klima Kontrol Paneli ve Soğutma Radyatörü', 'Renault Digital Climate Control A/C Module & Condenser', 'مجموعه پنل دیجیتال سیستم تهویه مطبوع و رادیاتور خنک‌کننده آلومینیومی فابریک رنو.', 'Sıcak iklim koşulları için güçlendirilmiş dijital klima kontrol ünitesi ve radyatör.', 'OEM digital climate control unit and high-efficiency brazed aluminum A/C condenser.', 'اصلی فرانسه / ترکیه (Valeo OEM)', 'Bursa Valeo / Mais Orijinal', 'Made in France / Turkey (Valeo OEM)', '[{"label":{"fa":"استاندارد گاز مبرد","tr":"Soğutucu Gaz","en":"Refrigerant"},"value":"R134a / R1234yf"}]', '98.00', 3450000, 22, 110, '/assets/renault/prod_ac_radiator.webp', 'radiator'],
+                    ['megane', 'ignition', 'ren-8200568671', '8200568671', '7700875000,2244800Q0A,224018760R', 'megane,l90,sandero,stepway,symbol,duster,fluence,scala', 'K4M 1.6 16V,F4R 2.0 16V,M4R 2.0 16V', 'شمع رنو مگان', 'Renault Megane Orijinal İridyum Ateşleme Bujisi', 'Genuine Renault Megane Laser Iridium Spark Plug', 'شمع ایریدیوم سوزنی و کوئل جرقه‌زنی دقیق فابریک موتور K4M و F4R رنو مگان، ال ۹۰، ساندرو، استپوی و سیمبل.', 'Yüksek ısıya dayanıklı orijinal lazer iridyum Renault Megane ateşleme bujisi.', 'High-output laser iridium spark plug engineered for Renault Megane, L90, Sandero, Stepway, and Symbol engines.', 'اصلی فرانسه (Renault / NGK OEM)', 'Orijinal Fransa (Mais / NGK)', 'Made in France (Renault / NGK OEM)', '[{"label":{"fa":"فاصله دهانه شمع","tr":"Buji Tırnak Aralığı","en":"Electrode Gap"},"value":"0.9 mm Iridium-Platinum"}]', '18.00', 1170000, '621.00', 38, 190, '/assets/renault/prod_megane_sparkplug.webp', 'ignition'],
+                    ['megane', 'body', 'ren-963010191r', '963010191R', '963020183R,7701477251', 'megane,fluence,scala,symbol,safrane', 'K4M 1.6 16V,F4R 2.0 16V', 'آینه بغل مگان', 'Renault Megane Elektrikli Isıtmalı Yan Ayna Komple', 'Renault Megane Heated Power Side Wing Mirror Assembly', 'آینه بغل کامل برقی رنو مگان، فلوئنس و اسکالا با گرم‌کن شیشه ضدبخار و سنسور دمای محیط.', 'Elektrikli ayarlanabilir, ısıtmalı camlı orijinal Renault Megane komple yan ayna.', 'Complete electric side mirror assembly for Renault Megane, Fluence, and Scala featuring heated glass.', 'اصلی فرانسه / ترکیه (Renault Mais)', 'Orijinal Mais Üretimi', 'Renault Mais OEM Genuine', '[{"label":{"fa":"مکانیزم تنظیم","tr":"Ayar Mekanizması","en":"Adjustment"},"value":"Electric Motor + Heated Glass"}]', '68.00', 4420000, '2346.00', 16, 180, '/assets/renault/prod_megane_mirror.webp', 'alternator'],
+                    ['sandero', 'filters', 'ren-152089599r', '152089599R', '8200768913,165467674R', 'sandero,stepway,l90,symbol,megane,duster,captur,koleos', 'K4M 1.6 16V,H4M 1.6 SCe', 'فیلتر روغن ساندرو', 'Renault Sandero / Stepway Orijinal Çekvalfli Yağ Filtresi', 'Genuine Renault Sandero & Stepway Spin-On Oil Filter', 'فیلتر روغن سوپاپ‌دار اصلی رنو ساندرو، استپوی، ال ۹۰ و سیمبل ساخت Purflux فرانسه.', 'Çekvalfli orijinal Purflux / Mais yağ filtresi; Sandero, Stepway ve L90 motorlar için.', 'Anti-drainback genuine Purflux spin-on oil filter for Renault Sandero, Stepway, L90, and Megane.', 'اصلی فرانسه (Purflux / Renault OEM)', 'Fransa Orijinal (Purflux / Mais)', 'Made in France (Purflux OEM)', '[{"label":{"fa":"رزوه فیلتر روغن","tr":"Yağ Filtresi Diş","en":"Thread"},"value":"M20 x 1.5"}]', '14.00', 910000, '483.00', 64, 170, '/assets/renault/prod_sandero_filter.webp', 'filters'],
+                    ['l90', 'brakes', 'ren-402060010r', '402060010R', '410607115R,402064151R', 'l90,sandero,stepway,symbol,megane,talisman,koleos,safrane', 'K4M 1.6 16V,M5Mt 1.6 TCe', 'دیسک ترمز ال ۹۰', 'Renault L90 / Symbol Ön Havalandırmalı Fren Diski', 'Ventilated Front Brake Rotor Disc (Renault L90 & Sandero)', 'دیسک ترمز جلو خنک‌شونده آلیاژ کربن بالا ضد تاب‌برداشتن مخصوص رنو ال ۹۰ و ساندرو.', 'Yüksek karbonlu çift katmanlı orijinal Renault ön havalandırmalı fren diski.', 'High-carbon ventilated front brake rotor disc engineered for zero thermal warping.', 'اصلی فرانسه (Renault Genuine)', 'Avrupa OEM (Mais Spec)', 'EU OEM Spec (France / Spain)', '[{"label":{"fa":"قطر دیسک","tr":"Disk Çapı","en":"Rotor Diameter"},"value":"280–296 mm Ventilated"}]', '88.00', 5720000, '3036.00', 24, 160, '/assets/renault/prod_l90_disc.webp', 'brakes'],
+                    ['l90', 'suspension', 'ren-543020058r', '543020058R', '543024726R,8200811407', 'l90,sandero,stepway,duster,symbol,koleos,captur', 'K4M 1.6 16V,F4R 2.0 16V', 'کمک فنر جلو ال ۹۰', 'Renault L90 / Stepway & Duster Gazlı Ön Amortisör', 'Front Gas-Pressurized Shock Absorber Strut (L90 & Duster)', 'کمک‌فنر جلو گازی-روغنی فشار قوی اصلی تندر ۹۰، ساندرو، استپوی و داستر.', 'Ağır yol koşullarına dayanıklı gazlı ön amortisör; L90, Stepway ve Duster uyumlu.', 'Heavy-duty nitrogen gas-charged twin-tube front shock absorber strut.', 'اصلی فرانسه / رومانی (Renault OEM)', 'Orijinal Mais / Monroe OEM', 'Renault OEM Genuine', '[{"label":{"fa":"نوع عملکرد","tr":"Amortisör Tipi","en":"Damping"},"value":"Twin-Tube Gas Pressurized"}]', '74.00', 4810000, '2553.00', 19, 150, '/assets/renault/prod_l90_shock.webp', 'suspension'],
+                    ['megane', 'body', 'ren-260109807r', '260109807R', '260605636R,7701063218', 'megane,talisman,fluence,safrane,scala,koleos,captur', 'K4M 1.6 16V,F4R 2.0 16V', 'چراغ جلو رنو مگان', 'Renault Megane Mercekli Komple Ön Far Lambası', 'Renault Megane Projector Headlamp Assembly (OEM Valeo)', 'چراغ جلو کامل لنزدار فابریک رنو مگان و فلوئنس با طلق پلی‌کربنات ضد زردشدگی.', 'UV korumalı polikarbonat camlı orijinal Valeo Renault Megane ön far.', 'Genuine Valeo optical projector headlight assembly with UV-coated polycarbonate lens.', 'اصلی فرانسه (Valeo Original)', 'Fransa Orijinal (Valeo / Mais)', 'Made in France (Valeo OEM)', '[{"label":{"fa":"سیستم اپتیکال","tr":"Optik Sistem","en":"Optics"},"value":"Ellipsoidal Projector + LED DRL"}]', '112.00', 7280000, '3864.00', 14, 140, '/assets/renault/prod_megane_headlight.webp', 'alternator'],
+                    ['l90', 'engine', 'ren-130c17529r', '130C17529R', '7701477023,130C13191R', 'l90,sandero,stepway,megane,duster,symbol,fluence,scala', 'K4M 1.6 16V,F4R 2.0 16V', 'کیت کامل تسمه تایم و واترپمپ اصلی رنو', 'Orijinal Renault Triger Kayışı ve Devirdaim Pompası Seti', 'Genuine Renault OEM Timing Belt & Water Pump Kit', 'شامل تسمه تایم ۱۳۲ دندانه تفلون، هرزگردهای فولادی و واترپمپ اصلی موتور K4M.', '132 dişli güçlendirilmiş triger kayışı ve K4M motor uyumlu orijinal su pompası seti.', 'Includes 132-tooth reinforced PTFE timing belt, tensioner pulleys, and water pump.', 'اصلی فرانسه (Renault Genuine Parts)', 'Fransa Üretimi (Mais Orijinal)', 'Made in France (Renault Genuine)', '[{"label":{"fa":"تعداد دندانه","tr":"Diş Sayısı","en":"Teeth"},"value":"132 Teeth / 27.0 mm"}]', '138.00', 8970000, '4761.00', 24, 130, '/assets/renault/prod_timing_belt.webp', 'timing'],
+                    ['talisman', 'transmission', 'ren-302057505r', '302057505R', '7701479062,306206219R', 'talisman,captur,megane,koleos,fluence,safrane,scala', 'DC4 6DCT250 EDC,DW5 7DCT300 EDC', 'کیت کلاچ دوبل و گیربکس اتوماتیک EDC رنو', 'Renault EDC Otomatik Şanzıman Çift Kavrama ve Rulman Seti', 'EDC Dual-Clutch Pack & Transmission Actuator Kit', 'مجموعه کلاچ خشک دوبل ۶ و ۷ سرعته اتوماتیک گیربکس تالیسمان، کپچر، مگان و کولئوس.', 'EDC 6 ve 7 ileri çift kavramalı şanzımanlar için komple kavrama seti.', 'Complete dry dual-clutch drum assembly with engagement forks and actuator bearings.', 'اصلی آلمان / فرانسه (LuK / Renault OEM)', 'Almanya Üretimi (LuK / Mais)', 'Made in Germany (LuK / Renault OEM)', '[{"label":{"fa":"سازگاری گیربکس","tr":"Uyumlu Şanzıman","en":"Transmission"},"value":"Renault EDC DC4 / DW5"}]', '495.00', 32175000, '17077.50', 9, 120, '/assets/renault/prod_edc_clutch.webp', 'clutch'],
+                    ['l90', 'filters', 'ren-214100063r', '214100063R', '8200735039,214104318R', 'l90,sandero,stepway,duster,symbol,talisman,koleos,fluence,safrane,scala,captur', 'K4M 1.6 16V,F4R 2.0 16V', 'پنل کنترل تهویه و رادیاتور کولر اصلی رنو', 'Renault Dijital Klima Kontrol Paneli ve Soğutma Radyatörü', 'Renault Digital Climate Control A/C Module & Condenser', 'مجموعه پنل دیجیتال سیستم تهویه مطبوع و رادیاتور خنک‌کننده آلومینیومی فابریک رنو.', 'Sıcak iklim koşulları için güçlendirilmiş dijital klima kontrol ünitesi ve radyatör.', 'OEM digital climate control unit and high-efficiency brazed aluminum A/C condenser.', 'اصلی فرانسه / ترکیه (Valeo OEM)', 'Bursa Valeo / Mais Orijinal', 'Made in France / Turkey (Valeo OEM)', '[{"label":{"fa":"استاندارد گاز مبرد","tr":"Soğutucu Gaz","en":"Refrigerant"},"value":"R134a / R1234yf"}]', '98.00', 6370000, '3381.00', 22, 110, '/assets/renault/prod_ac_radiator.webp', 'radiator'],
                 ];
 
                 foreach ($starterParts as $sp) {
@@ -821,10 +950,11 @@ function seedInitialCatalogIfEmpty(PDO $pdo): void
                         ':specs_json' => $sp[16],
                         ':price' => $sp[17],
                         ':price_toman' => $sp[18],
-                        ':stock_qty' => $sp[19],
-                        ':priority' => $sp[20],
-                        ':image_path' => $sp[21],
-                        ':diagram' => $sp[22],
+                        ':price_try' => $sp[19],
+                        ':stock_qty' => $sp[20],
+                        ':priority' => $sp[21],
+                        ':image_path' => $sp[22],
+                        ':diagram' => $sp[23],
                     ]);
                 }
             }
@@ -1367,13 +1497,6 @@ function requireAdminUser(PDO $pdo, string $lang): array
     return $user;
 }
 
-function isPreviewMailMode(): bool
-{
-    $appEnv = strtolower(getServerEnv('APP_ENV', 'production'));
-    $smtpMode = strtolower(getServerEnv('SMTP_MODE', ''));
-    return $appEnv === 'development' || $appEnv === 'local' || $smtpMode === 'preview';
-}
-
 function dispatchPasswordResetEmail(
     string $toEmail,
     string $fullName,
@@ -1412,7 +1535,78 @@ function dispatchPasswordResetEmail(
 }
 
 /**
- * Record an atomic price change audit entry inside `part_price_history`.
+ * Fetches the authoritative tri-currency exchange rates (USD -> IRT, IRR, TRY)
+ * from MySQL `currency_settings` (singleton row id=1), falling back safely to defaults.
+ *
+ * @return array{
+ *   base_currency: string,
+ *   usd_to_irt: float,
+ *   usd_to_irr: float,
+ *   usd_to_try: float,
+ *   irt_to_irr: int,
+ *   pricing_note: array{fa: string, tr: string, en: string},
+ *   updated_by: string,
+ *   updated_at: string
+ * }
+ */
+function getCurrencySettings(PDO $pdo): array
+{
+    ensureDatabaseSchema($pdo);
+
+    $defaults = [
+        'base_currency' => 'USD',
+        'usd_to_irt' => 65000.0,
+        'usd_to_irr' => 650000.0,
+        'usd_to_try' => 34.5,
+        'irt_to_irr' => 10,
+        'pricing_note' => [
+            'fa' => 'قیمت‌ها با نرخ رسمی روز فروشگاه محاسبه شده و در فاکتور نهایی تثبیت می‌شوند.',
+            'tr' => 'Fiyatlar güncel mağaza kuru ile şeffaf olarak hesaplanır ve siparişte sabitlenir.',
+            'en' => 'Prices are calculated transparently using live store rates and locked at checkout.',
+        ],
+        'updated_by' => 'system',
+        'updated_at' => gmdate('c'),
+    ];
+
+    try {
+        $stmt = $pdo->query(
+            'SELECT base_currency, usd_to_irt_rate, usd_to_try_rate, irt_to_irr_multiplier,
+                    pricing_note_fa, pricing_note_tr, pricing_note_en, updated_by, updated_at
+             FROM currency_settings
+             WHERE id = 1
+             LIMIT 1'
+        );
+        $row = $stmt ? $stmt->fetch() : false;
+        if (is_array($row)) {
+            $usdToIrt = max(1.0, (float) ($row['usd_to_irt_rate'] ?? 65000.0));
+            $usdToTry = max(0.01, (float) ($row['usd_to_try_rate'] ?? 34.5));
+            $irtToIrr = max(1, (int) ($row['irt_to_irr_multiplier'] ?? 10));
+            return [
+                'base_currency' => in_array((string) ($row['base_currency'] ?? 'USD'), ['USD', 'IRT', 'TRY'], true)
+                    ? (string) $row['base_currency']
+                    : 'USD',
+                'usd_to_irt' => round($usdToIrt, 2),
+                'usd_to_irr' => round($usdToIrt * $irtToIrr, 2),
+                'usd_to_try' => round($usdToTry, 4),
+                'irt_to_irr' => $irtToIrr,
+                'pricing_note' => [
+                    'fa' => (string) ($row['pricing_note_fa'] ?: $defaults['pricing_note']['fa']),
+                    'tr' => (string) ($row['pricing_note_tr'] ?: $defaults['pricing_note']['tr']),
+                    'en' => (string) ($row['pricing_note_en'] ?: $defaults['pricing_note']['en']),
+                ],
+                'updated_by' => (string) ($row['updated_by'] ?: 'system'),
+                'updated_at' => (string) ($row['updated_at'] ?: gmdate('c')),
+            ];
+        }
+    } catch (Throwable $e) {
+        error_log('[RENOARMAN getCurrencySettings] ' . $e->getMessage());
+    }
+
+    return $defaults;
+}
+
+/**
+ * Record an atomic tri-currency price change audit entry inside `part_price_history`.
  */
 function recordPartPriceHistory(
     PDO $pdo,
@@ -1422,16 +1616,31 @@ function recordPartPriceHistory(
     ?int $oldPriceToman,
     ?int $newPriceToman,
     string $changedBy,
-    string $reason = ''
+    string $reason = '',
+    ?float $oldPriceTry = null,
+    ?float $newPriceTry = null,
+    string $oemCode = '',
+    bool $oldCallForPrice = false,
+    bool $newCallForPrice = false,
+    string $currencyContext = 'USD'
 ): void {
     $stmt = $pdo->prepare(
         'INSERT INTO part_price_history (
-            part_id, old_price, new_price, old_price_toman, new_price_toman, changed_by, change_reason
+            part_id, oem_code, old_price, new_price,
+            old_price_toman, new_price_toman,
+            old_price_try, new_price_try,
+            old_call_for_price, new_call_for_price,
+            currency_context, changed_by, change_reason
          ) VALUES (
-            :part_id, :old_price, :new_price, :old_price_toman, :new_price_toman, :changed_by, :change_reason
+            :part_id, :oem_code, :old_price, :new_price,
+            :old_price_toman, :new_price_toman,
+            :old_price_try, :new_price_try,
+            :old_call_for_price, :new_call_for_price,
+            :currency_context, :changed_by, :change_reason
          )'
     );
     $stmt->bindValue(':part_id', $partId, PDO::PARAM_INT);
+    $stmt->bindValue(':oem_code', substr(trim($oemCode), 0, 64), PDO::PARAM_STR);
     $stmt->bindValue(':old_price', number_format(max(0.0, $oldPrice), 2, '.', ''), PDO::PARAM_STR);
     $stmt->bindValue(':new_price', number_format(max(0.0, $newPrice), 2, '.', ''), PDO::PARAM_STR);
     if ($oldPriceToman === null) {
@@ -1444,7 +1653,87 @@ function recordPartPriceHistory(
     } else {
         $stmt->bindValue(':new_price_toman', max(0, $newPriceToman), PDO::PARAM_INT);
     }
+    if ($oldPriceTry === null) {
+        $stmt->bindValue(':old_price_try', null, PDO::PARAM_NULL);
+    } else {
+        $stmt->bindValue(':old_price_try', number_format(max(0.0, $oldPriceTry), 2, '.', ''), PDO::PARAM_STR);
+    }
+    if ($newPriceTry === null) {
+        $stmt->bindValue(':new_price_try', null, PDO::PARAM_NULL);
+    } else {
+        $stmt->bindValue(':new_price_try', number_format(max(0.0, $newPriceTry), 2, '.', ''), PDO::PARAM_STR);
+    }
+    $stmt->bindValue(':old_call_for_price', $oldCallForPrice ? 1 : 0, PDO::PARAM_INT);
+    $stmt->bindValue(':new_call_for_price', $newCallForPrice ? 1 : 0, PDO::PARAM_INT);
+    $stmt->bindValue(':currency_context', substr(strtoupper(trim($currencyContext)) ?: 'USD', 0, 32), PDO::PARAM_STR);
     $stmt->bindValue(':changed_by', substr(trim($changedBy) !== '' ? trim($changedBy) : 'admin@renoarman.com', 0, 191), PDO::PARAM_STR);
     $stmt->bindValue(':change_reason', substr(trim($reason), 0, 255), PDO::PARAM_STR);
     $stmt->execute();
+}
+
+/**
+ * Safely logs any PDO/server exception on the server and returns a clean,
+ * trilingual JSON error without ever leaking raw SQL statements or stack traces.
+ * Maps MySQL integrity constraint errors (SQLSTATE 23000: 1062 duplicate,
+ * 1451 parent FK in use, 1452 missing referenced FK parent) to accurate HTTP codes.
+ */
+function sendSafeDatabaseExceptionResponse(
+    Throwable $e,
+    string $lang,
+    string $logTag,
+    string $fallbackFa,
+    string $fallbackTr,
+    string $fallbackEn
+): never {
+    error_log('[' . $logTag . '] ' . $e->getMessage());
+
+    if ($e instanceof PDOException) {
+        $sqlState = (string) $e->getCode();
+        $driverCode = isset($e->errorInfo[1]) ? (int) $e->errorInfo[1] : 0;
+
+        if ($sqlState === '23000') {
+            if ($driverCode === 1062) {
+                sendJson([
+                    'ok' => false,
+                    'success' => false,
+                    'error' => trMsg(
+                        $lang,
+                        'رکوردی با این شناسه یکتا قبلاً ثبت شده است. لطفاً مقدار دیگری انتخاب کنید.',
+                        'Bu benzersiz değerle bir kayıt zaten mevcut. Lütfen farklı bir değer giriniz.',
+                        'A record with this unique identifier already exists. Please choose a different value.'
+                    ),
+                ], 409);
+            }
+            if ($driverCode === 1451) {
+                sendJson([
+                    'ok' => false,
+                    'success' => false,
+                    'error' => trMsg(
+                        $lang,
+                        'امکان حذف این مورد وجود ندارد زیرا رکوردهای مرتبطی به آن وابسته هستند.',
+                        'İlişkili kayıtlar bulunduğu için bu öğe silinemez.',
+                        'Cannot delete this item because related records still reference it.'
+                    ),
+                ], 409);
+            }
+            if ($driverCode === 1452) {
+                sendJson([
+                    'ok' => false,
+                    'success' => false,
+                    'error' => trMsg(
+                        $lang,
+                        'ارجاع مرتبط (مدل خودرو، دسته‌بندی یا سفارش) در پایگاه داده یافت نشد.',
+                        'İlişkili referans (araç, kategori veya sipariş) veritabanında bulunamadı.',
+                        'A referenced parent record (vehicle, category, or order) does not exist.'
+                    ),
+                ], 422);
+            }
+        }
+    }
+
+    sendJson([
+        'ok' => false,
+        'success' => false,
+        'error' => trMsg($lang, $fallbackFa, $fallbackTr, $fallbackEn),
+    ], 500);
 }

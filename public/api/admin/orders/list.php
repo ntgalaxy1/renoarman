@@ -91,10 +91,18 @@ try {
                 o.delivery_address,
                 o.delivery_method,
                 o.payment_method,
+                o.currency_code,
+                o.exchange_rate_irt,
+                o.exchange_rate_try,
                 o.tracking_code,
                 o.subtotal,
                 o.shipping,
                 o.total,
+                o.subtotal_irt,
+                o.shipping_irt,
+                o.total_irt,
+                o.total_irr,
+                o.total_try,
                 o.status,
                 o.created_at,
                 o.updated_at
@@ -123,7 +131,7 @@ try {
             $inSql = implode(', ', array_keys($placeholders));
             $itemStmt = $pdo->prepare(
                 "SELECT order_id, part_db_id, part_id, oem_code, title_fa, title_tr, title_en,
-                        unit_price, line_total, quantity
+                        unit_price, line_total, unit_price_irt, unit_price_try, line_total_irt, line_total_try, quantity
                  FROM order_items
                  WHERE order_id IN ({$inSql})
                  ORDER BY id ASC"
@@ -150,6 +158,10 @@ try {
                     ],
                     'unit_price' => $unitPrice,
                     'line_total' => $lineTotal,
+                    'unit_price_irt' => (int) ($itemRow['unit_price_irt'] ?? 0),
+                    'unit_price_try' => (float) ($itemRow['unit_price_try'] ?? 0),
+                    'line_total_irt' => (int) ($itemRow['line_total_irt'] ?? 0),
+                    'line_total_try' => (float) ($itemRow['line_total_try'] ?? 0),
                     'quantity' => $qty,
                 ];
             }
@@ -157,6 +169,13 @@ try {
 
         foreach ($orderRows as $row) {
             $oid = (int) $row['id'];
+            $rateIrt = (float) ($row['exchange_rate_irt'] ?: 65000);
+            $rateTry = (float) ($row['exchange_rate_try'] ?: 34.5);
+            $totalUsd = (float) $row['total'];
+            $totalIrt = (int) ($row['total_irt'] ?: round($totalUsd * $rateIrt));
+            $totalIrr = (int) ($row['total_irr'] ?: ($totalIrt * 10));
+            $totalTry = (float) ($row['total_try'] ?: round($totalUsd * $rateTry, 2));
+
             $orders[] = [
                 'order_id' => $oid,
                 'order_number' => (string) $row['order_code'],
@@ -168,10 +187,18 @@ try {
                 'delivery_address' => (string) $row['delivery_address'],
                 'delivery_method' => (string) ($row['delivery_method'] ?: 'standard'),
                 'payment_method' => (string) ($row['payment_method'] ?: 'online'),
+                'currency_code' => (string) ($row['currency_code'] ?: 'IRT'),
+                'exchange_rate_irt' => $rateIrt,
+                'exchange_rate_try' => $rateTry,
                 'tracking_code' => (string) ($row['tracking_code'] ?? ''),
                 'subtotal' => (float) $row['subtotal'],
                 'shipping' => (float) $row['shipping'],
-                'total_amount' => (float) $row['total'],
+                'total_amount' => $totalUsd,
+                'subtotal_irt' => (int) ($row['subtotal_irt'] ?: round(((float) $row['subtotal']) * $rateIrt)),
+                'shipping_irt' => (int) ($row['shipping_irt'] ?: round(((float) $row['shipping']) * $rateIrt)),
+                'total_irt' => $totalIrt,
+                'total_irr' => $totalIrr,
+                'total_try' => $totalTry,
                 'items' => $itemsByOrderId[$oid] ?? [],
                 'created_at' => (string) $row['created_at'],
                 'updated_at' => (string) $row['updated_at'],

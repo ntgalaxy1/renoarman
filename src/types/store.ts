@@ -1,5 +1,37 @@
 export type Language = 'fa' | 'tr' | 'en';
 
+export type CurrencyCode = 'IRT' | 'IRR' | 'USD' | 'TRY';
+
+export interface CurrencyRates {
+  baseCurrency: 'USD' | 'IRT' | 'TRY';
+  usdToIrt: number;
+  usdToIrr: number;
+  usdToTry: number;
+  irtToIrr: number;
+  pricingNote: LocalizedText;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface PartPriceHistoryRecord {
+  id: number;
+  partId: number;
+  oemCode: string;
+  partName?: LocalizedText;
+  oldPriceUsd: number | null;
+  newPriceUsd: number | null;
+  oldPriceToman: number | null;
+  newPriceToman: number | null;
+  oldPriceTry: number | null;
+  newPriceTry: number | null;
+  oldCallForPrice?: boolean;
+  newCallForPrice?: boolean;
+  currencyContext?: CurrencyCode;
+  changeReason: string;
+  changedBy: string;
+  createdAt: string;
+}
+
 export type CanonicalRenaultModelId =
   | 'all'
   | 'l90'
@@ -94,6 +126,7 @@ export interface SparePart {
   }[];
   priceUsd: number;
   priceToman?: number;
+  priceTry?: number;
   callForPrice?: boolean;
   stockCount: number;
   origin: LocalizedText;
@@ -139,6 +172,10 @@ export interface OrderLineItem {
   oemCode: string;
   title: LocalizedText;
   unitPriceUsd: number;
+  unitPriceIrt?: number;
+  unitPriceTry?: number;
+  lineTotalIrt?: number;
+  lineTotalTry?: number;
   quantity: number;
 }
 
@@ -168,8 +205,11 @@ export interface PaymentRecord {
   userId?: number | null;
   referenceCode: string;
   trackingCode: string;
+  currencyCode?: CurrencyCode;
   amountToman: number;
+  amountIrr?: number;
   amountUsd: number;
+  amountTry?: number;
   paymentMethod: PaymentLedgerMethod;
   receiptUrl?: string | null;
   payerName: string;
@@ -194,7 +234,7 @@ export interface AdminLogRecord {
   createdAt: string;
 }
 
-export type BulkPricingAdjustmentType = 'percent' | 'fixed_usd' | 'fixed_toman' | 'call_for_price';
+export type BulkPricingAdjustmentType = 'percent' | 'fixed_usd' | 'fixed_toman' | 'fixed_try' | 'call_for_price';
 
 export interface BulkPricingRule {
   category: string; // 'all' or category slug
@@ -203,6 +243,7 @@ export interface BulkPricingRule {
   value: number;
   callForPrice?: boolean;
   tomanRate?: number;
+  tryRate?: number;
 }
 
 export type SupplierStatus = 'pending' | 'reviewed' | 'approved' | 'rejected';
@@ -212,6 +253,7 @@ export interface CheckoutSubmissionInput {
   contactMobile: string;
   deliveryMethod: DeliveryMethod;
   paymentMethod: PaymentMethod;
+  currencyCode?: CurrencyCode;
 }
 
 export interface CustomerOrder {
@@ -224,10 +266,18 @@ export interface CustomerOrder {
   deliveryMethod?: DeliveryMethod;
   paymentMethod?: PaymentMethod;
   trackingCode?: string;
+  currencyCode?: CurrencyCode;
+  exchangeRateIrt?: number;
+  exchangeRateTry?: number;
   items: OrderLineItem[];
   subtotalUsd: number;
   shippingUsd: number;
   totalUsd: number;
+  subtotalIrt?: number;
+  shippingIrt?: number;
+  totalIrt?: number;
+  totalIrr?: number;
+  totalTry?: number;
   createdAt: string;
   updatedAt?: string;
   status: OrderStatus;
@@ -330,6 +380,7 @@ export interface AdminPartValidationInput {
   compatibleModels: string[];
   priceUsd: number;
   priceToman?: number;
+  priceTry?: number;
   callForPrice?: boolean;
   stockCount: number;
   imageUrl?: string;
@@ -347,6 +398,7 @@ export interface AdminPartValidationResult {
       | 'compatibleModels'
       | 'priceUsd'
       | 'priceToman'
+      | 'priceTry'
       | 'stockCount'
       | 'imageUrl',
       string

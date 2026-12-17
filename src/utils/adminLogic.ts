@@ -11,6 +11,7 @@ import {
 import { normalizeLocalizedDigits } from './storeLogic';
 
 export const DEFAULT_TOMAN_RATE = 65000;
+export const DEFAULT_TRY_RATE = 34.5;
 
 export const DEFAULT_VEHICLES: VehicleRecord[] = [
   {
@@ -406,6 +407,7 @@ export function applyBulkPricingRule(
   rule: BulkPricingRule
 ): { updated: SparePart[]; affectedCount: number } {
   const tomanRate = Math.max(1, Math.round(rule.tomanRate ?? DEFAULT_TOMAN_RATE));
+  const tryRate = Math.max(1, Number((rule.tryRate ?? DEFAULT_TRY_RATE).toFixed(4)));
   let affectedCount = 0;
 
   const updated = parts.map((part) => {
@@ -426,16 +428,19 @@ export function applyBulkPricingRule(
     }
 
     const baseToman = part.priceToman ?? Math.round(part.priceUsd * tomanRate);
+    const baseTry = part.priceTry ?? Math.round(part.priceUsd * tryRate * 100) / 100;
 
     if (rule.adjustmentType === 'percent') {
       const clampedPct = Math.max(-90, Math.min(500, rule.value));
       const factor = 1 + clampedPct / 100;
       const nextUsd = Math.max(0, Math.round(part.priceUsd * factor * 100) / 100);
       const nextToman = Math.max(0, Math.round(baseToman * factor));
+      const nextTry = Math.max(0, Math.round(baseTry * factor * 100) / 100);
       return {
         ...part,
         priceUsd: nextUsd,
         priceToman: nextToman,
+        priceTry: nextTry,
       };
     }
 
@@ -443,20 +448,36 @@ export function applyBulkPricingRule(
       const deltaToman = Math.round(rule.value);
       const nextToman = Math.max(0, baseToman + deltaToman);
       const nextUsd = Math.max(0, Math.round((nextToman / tomanRate) * 100) / 100);
+      const nextTry = Math.max(0, Math.round(nextUsd * tryRate * 100) / 100);
       return {
         ...part,
         priceUsd: nextUsd,
         priceToman: nextToman,
+        priceTry: nextTry,
+      };
+    }
+
+    if (rule.adjustmentType === 'fixed_try') {
+      const nextTry = Math.max(0, Math.round((baseTry + rule.value) * 100) / 100);
+      const nextUsd = Math.max(0, Math.round((nextTry / tryRate) * 100) / 100);
+      const nextToman = Math.max(0, Math.round(nextUsd * tomanRate));
+      return {
+        ...part,
+        priceUsd: nextUsd,
+        priceToman: nextToman,
+        priceTry: nextTry,
       };
     }
 
     // fixed_usd
     const nextUsd = Math.max(0, Math.round((part.priceUsd + rule.value) * 100) / 100);
     const nextToman = Math.max(0, Math.round(baseToman + rule.value * tomanRate));
+    const nextTry = Math.max(0, Math.round((baseTry + rule.value * tryRate) * 100) / 100);
     return {
       ...part,
       priceUsd: nextUsd,
       priceToman: nextToman,
+      priceTry: nextTry,
     };
   });
 
@@ -471,7 +492,9 @@ export interface AdminKpiSummary {
   pendingOrders: number;
   totalOrders: number;
   verifiedRevenueToman: number;
+  verifiedRevenueIrr: number;
   verifiedRevenueUsd: number;
+  verifiedRevenueTry: number;
   pendingPayments: number;
 }
 
@@ -489,13 +512,21 @@ export function computeAdminKpis(input: {
   ).length;
 
   let verifiedRevenueToman = 0;
+  let verifiedRevenueIrr = 0;
   let verifiedRevenueUsd = 0;
+  let verifiedRevenueTry = 0;
   let pendingPayments = 0;
 
   for (const pay of input.payments) {
     if (pay.status === 'approved') {
-      verifiedRevenueToman += Math.max(0, pay.amountToman || 0);
-      verifiedRevenueUsd += Math.max(0, pay.amountUsd || 0);
+      const toman = Math.max(0, pay.amountToman || 0);
+      const irr = Math.max(0, pay.amountIrr ?? toman * 10);
+      const usd = Math.max(0, pay.amountUsd || 0);
+      const tryVal = Math.max(0, pay.amountTry ?? Math.round(usd * DEFAULT_TRY_RATE * 100) / 100);
+      verifiedRevenueToman += toman;
+      verifiedRevenueIrr += irr;
+      verifiedRevenueUsd += usd;
+      verifiedRevenueTry += tryVal;
     } else if (pay.status === 'pending') {
       pendingPayments += 1;
     }
@@ -509,7 +540,9 @@ export function computeAdminKpis(input: {
     pendingOrders,
     totalOrders: input.orders.length,
     verifiedRevenueToman,
+    verifiedRevenueIrr,
     verifiedRevenueUsd: Math.round(verifiedRevenueUsd * 100) / 100,
+    verifiedRevenueTry: Math.round(verifiedRevenueTry * 100) / 100,
     pendingPayments,
   };
 }

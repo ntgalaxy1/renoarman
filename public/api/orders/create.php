@@ -89,9 +89,18 @@ $paymentMethod = in_array($rawPaymentMethod, ['online', 'cod', 'bank_transfer'],
     ? $rawPaymentMethod
     : 'online';
 
+$rawCurrencyCode = strtoupper(normalizeTextInput($input['currency_code'] ?? ($input['currencyCode'] ?? 'IRT'), 8));
+$currencyCode = in_array($rawCurrencyCode, ['IRT', 'IRR', 'USD', 'TRY'], true)
+    ? $rawCurrencyCode
+    : 'IRT';
+
 try {
     $pdo = getDbConnection();
     ensureAdminSchema($pdo);
+    $rates = getCurrencySettings($pdo);
+    $usdToIrt = max(1.0, (float) $rates['usd_to_irt']);
+    $usdToTry = max(0.01, (float) $rates['usd_to_try']);
+    $irtToIrr = max(1, (int) $rates['irt_to_irr']);
     $user = requireAuthenticatedUser($pdo, $lang);
     $userId = (int) $user['id'];
 
@@ -118,13 +127,13 @@ try {
     $pdo->beginTransaction();
 
     $partByIdStmt = $pdo->prepare(
-        'SELECT id, slug, oem_code, name_fa, name_tr, name_en, price, stock_qty
+        'SELECT id, slug, oem_code, name_fa, name_tr, name_en, price, price_toman, price_try, is_call_for_price, stock_qty
          FROM parts
          WHERE id = :id AND is_active = 1
          FOR UPDATE'
     );
     $partBySlugStmt = $pdo->prepare(
-        'SELECT id, slug, oem_code, name_fa, name_tr, name_en, price, stock_qty
+        'SELECT id, slug, oem_code, name_fa, name_tr, name_en, price, price_toman, price_try, is_call_for_price, stock_qty
          FROM parts
          WHERE slug = :slug AND is_active = 1
          FOR UPDATE'
@@ -137,6 +146,8 @@ try {
     );
 
     $subtotal = 0.0;
+    $subtotalIrt = 0;
+    $subtotalTry = 0.0;
     $resolvedItems = [];
 
     foreach ($aggregatedCart as $partKey => $qty) {
@@ -201,10 +212,36 @@ try {
             ], 409);
         }
 
-        // Authoritative price taken strictly from MySQL `parts` table
+        if ((int) ($part['is_call_for_price'] ?? 0) === 1) {
+            $pdo->rollBack();
+            sendJson([
+                'ok' => false,
+                'success' => false,
+                'error' => trMsg(
+                    $lang,
+                    'یکی از قطعات انتخابی نیازمند استعلام قیمت لحظه‌ای است و امکان ثبت آنلاین مستقیم ندارد.',
+                    'Seçilen parçalardan biri fiyat sorgusu gerektiriyor ve doğrudan çevrimiçi sipariş verilemez.',
+                    'One of the selected parts requires a live price quote before checkout.'
+                ),
+            ], 422);
+        }
+
+        // Authoritative tri-currency prices taken strictly from MySQL `parts` & `currency_settings`
         $unitPrice = round((float) $part['price'], 2);
+        $unitPriceIrt = ($part['price_toman'] !== null && (int) $part['price_toman'] > 0)
+            ? (int) $part['price_toman']
+            : (int) round($unitPrice * $usdToIrt);
+        $unitPriceTry = ($part['price_try'] !== null && (float) $part['price_try'] > 0)
+            ? round((float) $part['price_try'], 2)
+            : round($unitPrice * $usdToTry, 2);
+
         $lineTotal = round($unitPrice * $qty, 2);
+        $lineTotalIrt = $unitPriceIrt * $qty;
+        $lineTotalTry = round($unitPriceTry * $qty, 2);
+
         $subtotal = round($subtotal + $lineTotal, 2);
+        $subtotalIrt += $lineTotalIrt;
+        $subtotalTry = round($subtotalTry + $lineTotalTry, 2);
 
         $resolvedItems[] = [
             'part_db_id' => $resolvedPartDbId,
@@ -217,28 +254,44 @@ try {
             ],
             'unit_price' => $unitPrice,
             'line_total' => $lineTotal,
+            'unit_price_irt' => $unitPriceIrt,
+            'unit_price_try' => $unitPriceTry,
+            'line_total_irt' => $lineTotalIrt,
+            'line_total_try' => $lineTotalTry,
             'quantity' => $qty,
         ];
     }
 
-    // Authoritative server-side shipping calculation
+    // Authoritative server-side shipping calculation across USD, IRT, IRR, and TRY
     if ($deliveryMethod === 'express') {
         $shipping = $subtotal >= 250.0 ? 0.0 : 18.0;
     } else {
         $shipping = $subtotal >= 150.0 ? 0.0 : 12.0;
     }
+    $shippingIrt = (int) round($shipping * $usdToIrt);
+    $shippingTry = round($shipping * $usdToTry, 2);
+
     $totalAmount = round($subtotal + $shipping, 2);
+    $totalIrt = $subtotalIrt + $shippingIrt;
+    $totalIrr = $totalIrt * $irtToIrr;
+    $totalTry = round($subtotalTry + $shippingTry, 2);
     $orderNumber = 'RNP-' . random_int(100000, 999999);
 
     $orderStmt = $pdo->prepare(
         'INSERT INTO orders (
             order_code, user_id, customer_email, customer_name, customer_mobile,
             delivery_address, delivery_method, payment_method,
-            subtotal, shipping, total, status, created_at
+            currency_code, exchange_rate_irt, exchange_rate_try,
+            subtotal, shipping, total,
+            subtotal_irt, shipping_irt, total_irt, total_irr, total_try,
+            status, created_at
          ) VALUES (
             :order_code, :user_id, :customer_email, :customer_name, :customer_mobile,
             :delivery_address, :delivery_method, :payment_method,
-            :subtotal, :shipping, :total, :status, NOW()
+            :currency_code, :exchange_rate_irt, :exchange_rate_try,
+            :subtotal, :shipping, :total,
+            :subtotal_irt, :shipping_irt, :total_irt, :total_irr, :total_try,
+            :status, NOW()
          )'
     );
     $orderStmt->bindValue(':order_code', $orderNumber, PDO::PARAM_STR);
@@ -249,9 +302,17 @@ try {
     $orderStmt->bindValue(':delivery_address', $finalAddress, PDO::PARAM_STR);
     $orderStmt->bindValue(':delivery_method', $deliveryMethod, PDO::PARAM_STR);
     $orderStmt->bindValue(':payment_method', $paymentMethod, PDO::PARAM_STR);
+    $orderStmt->bindValue(':currency_code', $currencyCode, PDO::PARAM_STR);
+    $orderStmt->bindValue(':exchange_rate_irt', number_format($usdToIrt, 2, '.', ''), PDO::PARAM_STR);
+    $orderStmt->bindValue(':exchange_rate_try', number_format($usdToTry, 4, '.', ''), PDO::PARAM_STR);
     $orderStmt->bindValue(':subtotal', number_format($subtotal, 2, '.', ''), PDO::PARAM_STR);
     $orderStmt->bindValue(':shipping', number_format($shipping, 2, '.', ''), PDO::PARAM_STR);
     $orderStmt->bindValue(':total', number_format($totalAmount, 2, '.', ''), PDO::PARAM_STR);
+    $orderStmt->bindValue(':subtotal_irt', $subtotalIrt, PDO::PARAM_INT);
+    $orderStmt->bindValue(':shipping_irt', $shippingIrt, PDO::PARAM_INT);
+    $orderStmt->bindValue(':total_irt', $totalIrt, PDO::PARAM_INT);
+    $orderStmt->bindValue(':total_irr', $totalIrr, PDO::PARAM_INT);
+    $orderStmt->bindValue(':total_try', number_format($totalTry, 2, '.', ''), PDO::PARAM_STR);
     $initialOrderStatus = $paymentMethod === 'online' ? 'paid' : 'pending';
     $orderStmt->bindValue(':status', $initialOrderStatus, PDO::PARAM_STR);
     $orderStmt->execute();
@@ -261,10 +322,10 @@ try {
     $itemStmt = $pdo->prepare(
         'INSERT INTO order_items (
             order_id, part_db_id, part_id, oem_code, title_fa, title_tr, title_en,
-            unit_price, line_total, quantity
+            unit_price, line_total, unit_price_irt, unit_price_try, line_total_irt, line_total_try, quantity
          ) VALUES (
             :order_id, :part_db_id, :part_id, :oem_code, :title_fa, :title_tr, :title_en,
-            :unit_price, :line_total, :quantity
+            :unit_price, :line_total, :unit_price_irt, :unit_price_try, :line_total_irt, :line_total_try, :quantity
          )'
     );
 
@@ -278,6 +339,10 @@ try {
         $itemStmt->bindValue(':title_en', $line['title']['en'], PDO::PARAM_STR);
         $itemStmt->bindValue(':unit_price', number_format($line['unit_price'], 2, '.', ''), PDO::PARAM_STR);
         $itemStmt->bindValue(':line_total', number_format($line['line_total'], 2, '.', ''), PDO::PARAM_STR);
+        $itemStmt->bindValue(':unit_price_irt', (int) $line['unit_price_irt'], PDO::PARAM_INT);
+        $itemStmt->bindValue(':unit_price_try', number_format($line['unit_price_try'], 2, '.', ''), PDO::PARAM_STR);
+        $itemStmt->bindValue(':line_total_irt', (int) $line['line_total_irt'], PDO::PARAM_INT);
+        $itemStmt->bindValue(':line_total_try', number_format($line['line_total_try'], 2, '.', ''), PDO::PARAM_STR);
         $itemStmt->bindValue(':quantity', $line['quantity'], PDO::PARAM_INT);
         $itemStmt->execute();
     }
@@ -304,15 +369,14 @@ try {
     };
     $payRef = 'PAY-' . gmdate('Ymd') . '-' . random_int(100000, 999999);
     $payTracking = 'TRK-' . random_int(10000000, 99999999);
-    $amountToman = (int) round($totalAmount * 65000);
     $payStmt = $pdo->prepare(
         'INSERT INTO payments (
             order_id, user_id, reference_code, tracking_code,
-            amount_toman, amount_usd, payment_method,
+            currency_code, amount_toman, amount_irr, amount_usd, amount_try, payment_method,
             payer_name, payer_mobile, payer_email, status
          ) VALUES (
             :order_id, :user_id, :reference_code, :tracking_code,
-            :amount_toman, :amount_usd, :payment_method,
+            :currency_code, :amount_toman, :amount_irr, :amount_usd, :amount_try, :payment_method,
             :payer_name, :payer_mobile, :payer_email, :status
          )'
     );
@@ -321,8 +385,11 @@ try {
         ':user_id' => $userId,
         ':reference_code' => $payRef,
         ':tracking_code' => $payTracking,
-        ':amount_toman' => $amountToman,
+        ':currency_code' => $currencyCode,
+        ':amount_toman' => $totalIrt,
+        ':amount_irr' => $totalIrr,
         ':amount_usd' => number_format($totalAmount, 2, '.', ''),
+        ':amount_try' => number_format($totalTry, 2, '.', ''),
         ':payment_method' => $mappedPayMethod,
         ':payer_name' => (string) $user['full_name'],
         ':payer_mobile' => $finalMobile,
@@ -343,9 +410,17 @@ try {
         'delivery_address' => $finalAddress,
         'delivery_method' => $deliveryMethod,
         'payment_method' => $paymentMethod,
+        'currency_code' => $currencyCode,
+        'exchange_rate_irt' => $usdToIrt,
+        'exchange_rate_try' => $usdToTry,
         'subtotal' => $subtotal,
         'shipping' => $shipping,
         'total_amount' => $totalAmount,
+        'subtotal_irt' => $subtotalIrt,
+        'shipping_irt' => $shippingIrt,
+        'total_irt' => $totalIrt,
+        'total_irr' => $totalIrr,
+        'total_try' => $totalTry,
         'items' => $resolvedItems,
         'created_at' => $createdAt,
     ];
@@ -359,15 +434,12 @@ try {
     if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
-    error_log('[RENOARMAN api/orders/create.php] ' . $e->getMessage());
-    sendJson([
-        'ok' => false,
-        'success' => false,
-        'error' => trMsg(
-            $lang,
-            'خطا در ثبت نهایی سفارش. لطفاً مجدداً تلاش کنید.',
-            'Sipariş oluşturulurken sunucu hatası oluştu. Lütfen tekrar deneyin.',
-            'Unable to place order right now. Please try again.'
-        ),
-    ], 500);
+    sendSafeDatabaseExceptionResponse(
+        $e,
+        $lang,
+        'RENOARMAN api/orders/create.php',
+        'خطا در ثبت نهایی سفارش. لطفاً مجدداً تلاش کنید.',
+        'Sipariş oluşturulurken sunucu hatası oluştu. Lütfen tekrar deneyin.',
+        'Unable to place order right now. Please try again.'
+    );
 }

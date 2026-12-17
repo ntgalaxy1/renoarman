@@ -177,6 +177,7 @@ CREATE TABLE IF NOT EXISTS parts (
   specs_json JSON NOT NULL,
   price DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   price_toman BIGINT UNSIGNED DEFAULT NULL,
+  price_try DECIMAL(14,2) DEFAULT NULL,
   is_call_for_price TINYINT(1) NOT NULL DEFAULT 0,
   stock_qty INT NOT NULL DEFAULT 0,
   featured_priority SMALLINT UNSIGNED NOT NULL DEFAULT 100,
@@ -210,10 +211,16 @@ CREATE TABLE IF NOT EXISTS parts (
 CREATE TABLE IF NOT EXISTS part_price_history (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   part_id BIGINT UNSIGNED NOT NULL,
+  oem_code VARCHAR(64) NOT NULL DEFAULT '',
   old_price DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   new_price DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   old_price_toman BIGINT UNSIGNED DEFAULT NULL,
   new_price_toman BIGINT UNSIGNED DEFAULT NULL,
+  old_price_try DECIMAL(14,2) DEFAULT NULL,
+  new_price_try DECIMAL(14,2) DEFAULT NULL,
+  old_call_for_price TINYINT(1) NOT NULL DEFAULT 0,
+  new_call_for_price TINYINT(1) NOT NULL DEFAULT 0,
+  currency_context VARCHAR(32) NOT NULL DEFAULT 'USD',
   changed_by VARCHAR(191) NOT NULL,
   change_reason VARCHAR(255) NOT NULL DEFAULT '',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -225,6 +232,30 @@ CREATE TABLE IF NOT EXISTS part_price_history (
     FOREIGN KEY (part_id) REFERENCES parts (id)
     ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ----------------------------------------------------------------------------
+-- 5c. Store Tri-Currency Exchange Rate Settings (USD Base -> IRT/IRR & TRY)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS currency_settings (
+  id TINYINT UNSIGNED NOT NULL DEFAULT 1,
+  base_currency ENUM('USD','IRT','TRY') NOT NULL DEFAULT 'USD',
+  usd_to_irt_rate DECIMAL(14,2) NOT NULL DEFAULT 65000.00,
+  usd_to_try_rate DECIMAL(10,4) NOT NULL DEFAULT 34.5000,
+  irt_to_irr_multiplier TINYINT UNSIGNED NOT NULL DEFAULT 10,
+  pricing_note_fa VARCHAR(255) NOT NULL DEFAULT 'قیمت‌ها با نرخ رسمی روز فروشگاه محاسبه شده و در فاکتور نهایی تثبیت می‌شوند.',
+  pricing_note_tr VARCHAR(255) NOT NULL DEFAULT 'Fiyatlar güncel mağaza kuru ile şeffaf olarak hesaplanır ve siparişte sabitlenir.',
+  pricing_note_en VARCHAR(255) NOT NULL DEFAULT 'Prices are calculated transparently using live store rates and locked at checkout.',
+  updated_by VARCHAR(191) NOT NULL DEFAULT 'system',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT IGNORE INTO currency_settings (
+  id, base_currency, usd_to_irt_rate, usd_to_try_rate, irt_to_irr_multiplier, updated_by
+) VALUES (
+  1, 'USD', 65000.00, 34.5000, 10, 'system'
+);
 
 -- ----------------------------------------------------------------------------
 -- 6. Customer Orders Table
@@ -240,9 +271,17 @@ CREATE TABLE IF NOT EXISTS orders (
   delivery_method ENUM('standard','express') NOT NULL DEFAULT 'standard',
   payment_method ENUM('online','cod','bank_transfer') NOT NULL DEFAULT 'online',
   tracking_code VARCHAR(80) DEFAULT NULL,
+  currency_code ENUM('IRT','IRR','USD','TRY') NOT NULL DEFAULT 'IRT',
+  exchange_rate_irt DECIMAL(14,2) NOT NULL DEFAULT 65000.00,
+  exchange_rate_try DECIMAL(10,4) NOT NULL DEFAULT 34.5000,
   subtotal DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   shipping DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   total DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  subtotal_irt BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  shipping_irt BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  total_irt BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  total_irr BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  total_try DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   status ENUM('pending','paid','confirmed','preparing','processing','shipped','delivered','cancelled') NOT NULL DEFAULT 'pending',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -250,6 +289,7 @@ CREATE TABLE IF NOT EXISTS orders (
   UNIQUE KEY uniq_orders_code (order_code),
   KEY idx_orders_user_created (user_id, created_at),
   KEY idx_orders_status_created (status, created_at),
+  KEY idx_orders_currency_created (currency_code, created_at),
   CONSTRAINT fk_orders_user
     FOREIGN KEY (user_id) REFERENCES users (id)
     ON DELETE RESTRICT ON UPDATE CASCADE
@@ -269,6 +309,10 @@ CREATE TABLE IF NOT EXISTS order_items (
   title_en VARCHAR(220) NOT NULL,
   unit_price DECIMAL(14,2) NOT NULL,
   line_total DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  unit_price_irt BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  unit_price_try DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  line_total_irt BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  line_total_try DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   quantity INT UNSIGNED NOT NULL DEFAULT 1,
   PRIMARY KEY (id),
   KEY idx_order_items_order (order_id),
@@ -291,8 +335,11 @@ CREATE TABLE IF NOT EXISTS payments (
   user_id BIGINT UNSIGNED DEFAULT NULL,
   reference_code VARCHAR(64) NOT NULL,
   tracking_code VARCHAR(80) NOT NULL DEFAULT '',
+  currency_code ENUM('IRT','IRR','USD','TRY') NOT NULL DEFAULT 'IRT',
   amount_toman BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  amount_irr BIGINT UNSIGNED NOT NULL DEFAULT 0,
   amount_usd DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  amount_try DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   payment_method ENUM('online_gateway','card_to_card','cod') NOT NULL DEFAULT 'online_gateway',
   receipt_url VARCHAR(255) DEFAULT NULL,
   payer_name VARCHAR(120) NOT NULL DEFAULT '',
@@ -361,7 +408,7 @@ INSERT IGNORE INTO parts (
   name_fa, name_tr, name_en,
   description_fa, description_tr, description_en,
   origin_fa, origin_tr, origin_en,
-  specs_json, price, price_toman, is_call_for_price, stock_qty, featured_priority,
+  specs_json, price, price_toman, price_try, is_call_for_price, stock_qty, featured_priority,
   image_path, svg_diagram_type, is_featured, is_active
 ) VALUES
 (
@@ -383,7 +430,7 @@ INSERT IGNORE INTO parts (
   'Orijinal Fransa (Mais / NGK)',
   'Made in France (Renault / NGK OEM)',
   '[{"label":{"fa":"فاصله دهانه شمع","tr":"Buji Tırnak Aralığı","en":"Spark Plug Electrode Gap"},"value":"0.9 mm Iridium-Platinum"},{"label":{"fa":"ولتاژ و مقاومت","tr":"Çıkış Voltajı","en":"Dielectric Rating"},"value":"34,000 V Peak / 5 kΩ Resistor"},{"label":{"fa":"کد فنی رنو","tr":"Buji OEM Kodu","en":"Renault OEM Code"},"value":"224018760R / 8200568671"}]',
-  24.00, 850000, 0, 38, 190, '/assets/renault/prod_megane_sparkplug.webp', 'ignition', 1, 1
+  18.00, 1170000, 621.00, 0, 38, 190, '/assets/renault/prod_megane_sparkplug.webp', 'ignition', 1, 1
 ),
 (
   (SELECT id FROM vehicles WHERE slug = 'megane' LIMIT 1),
@@ -404,7 +451,7 @@ INSERT IGNORE INTO parts (
   'Orijinal Mais Üretimi',
   'Renault Mais OEM Genuine',
   '[{"label":{"fa":"مکانیزم تنظیم","tr":"Ayar Mekanizması","en":"Adjustment Type"},"value":"Electric Motor + Heated Glass"},{"label":{"fa":"سوکت اتصال","tr":"Soket Yapısı","en":"Connector Pinout"},"value":"7-Pin OEM Waterproof Plug"},{"label":{"fa":"نوع شیشه آینه","tr":"Ayna Camı Tipi","en":"Mirror Lens"},"value":"Aspherical Anti-Glare Chrome"}]',
-  68.00, 2900000, 0, 16, 180, '/assets/renault/prod_megane_mirror.webp', 'alternator', 1, 1
+  68.00, 4420000, 2346.00, 0, 16, 180, '/assets/renault/prod_megane_mirror.webp', 'alternator', 1, 1
 ),
 (
   (SELECT id FROM vehicles WHERE slug = 'sandero' LIMIT 1),
@@ -425,7 +472,7 @@ INSERT IGNORE INTO parts (
   'Fransa Orijinal (Purflux / Mais)',
   'Made in France (Purflux OEM)',
   '[{"label":{"fa":"رزوه فیلتر روغن","tr":"Yağ Filtresi Diş Ölçüsü","en":"Oil Filter Thread"},"value":"M20 x 1.5 (1.3 Bar Bypass)"},{"label":{"fa":"دقت فیلتراسیون","tr":"Filtrasyon Hassasiyeti","en":"Filtration Efficiency"},"value":"99.6% @ 15 Microns"},{"label":{"fa":"کد فنی اصلی رنو","tr":"Orijinal OEM Kodu","en":"Genuine OEM Code"},"value":"152089599R / 8200768913"}]',
-  46.00, 470000, 0, 64, 170, '/assets/renault/prod_sandero_filter.webp', 'filters', 1, 1
+  14.00, 910000, 483.00, 0, 64, 170, '/assets/renault/prod_sandero_filter.webp', 'filters', 1, 1
 ),
 (
   (SELECT id FROM vehicles WHERE slug = 'l90' LIMIT 1),
@@ -446,7 +493,7 @@ INSERT IGNORE INTO parts (
   'Avrupa OEM (Mais / Brembo Spec)',
   'EU OEM Spec (France / Spain)',
   '[{"label":{"fa":"قطر و ضخامت دیسک","tr":"Disk Çapı ve Kalınlık","en":"Rotor Diameter / Thickness"},"value":"280–296 mm / 24.0 mm Ventilated"},{"label":{"fa":"آلیاژ و پوشش","tr":"Alaşım ve Kaplama","en":"Metallurgy & Coating"},"value":"GG15HC High-Carbon Anti-Rust"},{"label":{"fa":"شماره فنی رنو","tr":"Renault OEM Kodu","en":"Renault OEM Ref"},"value":"402060010R / 7701207829"}]',
-  164.00, 2800000, 0, 24, 160, '/assets/renault/prod_l90_disc.webp', 'brakes', 1, 1
+  88.00, 5720000, 3036.00, 0, 24, 160, '/assets/renault/prod_l90_disc.webp', 'brakes', 1, 1
 ),
 (
   (SELECT id FROM vehicles WHERE slug = 'l90' LIMIT 1),
@@ -467,7 +514,7 @@ INSERT IGNORE INTO parts (
   'Orijinal Mais / Monroe OEM',
   'Renault OEM Genuine',
   '[{"label":{"fa":"نوع عملکرد کمک","tr":"Amortisör Tipi","en":"Damping System"},"value":"Twin-Tube Gas Pressurized"},{"label":{"fa":"قطر میله پیستون","tr":"Piston Mili Çapı","en":"Piston Rod Diameter"},"value":"22.0 mm Hard-Chrome"},{"label":{"fa":"محور نصب","tr":"Montaj Konumu","en":"Axle Position"},"value":"Front Left / Right Symmetric"}]',
-  129.00, 3200000, 0, 19, 150, '/assets/renault/prod_l90_shock.webp', 'suspension', 1, 1
+  74.00, 4810000, 2553.00, 0, 19, 150, '/assets/renault/prod_l90_shock.webp', 'suspension', 1, 1
 ),
 (
   (SELECT id FROM vehicles WHERE slug = 'megane' LIMIT 1),
@@ -488,7 +535,7 @@ INSERT IGNORE INTO parts (
   'Fransa Orijinal (Valeo / Mais)',
   'Made in France (Valeo OEM)',
   '[{"label":{"fa":"سیستم اپتیکال","tr":"Optik Sistem","en":"Optical Assembly"},"value":"Ellipsoidal Projector + LED DRL"},{"label":{"fa":"موتور تنظیم نور","tr":"Seviye Motoru","en":"Beam Leveling"},"value":"Integrated Electric Actuator"},{"label":{"fa":"پوشش طلق","tr":"Cam Kaplaması","en":"Lens Coating"},"value":"Anti-UV Scratch-Resistant Hardcoat"}]',
-  112.00, 4500000, 0, 14, 140, '/assets/renault/prod_megane_headlight.webp', 'alternator', 1, 1
+  112.00, 7280000, 3864.00, 0, 14, 140, '/assets/renault/prod_megane_headlight.webp', 'alternator', 1, 1
 ),
 (
   (SELECT id FROM vehicles WHERE slug = 'l90' LIMIT 1),
@@ -509,7 +556,7 @@ INSERT IGNORE INTO parts (
   'Fransa Üretimi (Mais Orijinal)',
   'Made in France (Renault Genuine)',
   '[{"label":{"fa":"تعداد دندانه و عرض","tr":"Diş Sayısı / Genişlik","en":"Teeth / Belt Width"},"value":"132 Teeth / 27.0 mm"},{"label":{"fa":"بازه تعویض استاندارد","tr":"Önerilen Değişim Aralığı","en":"Service Interval"},"value":"60,000 km / 4 Years"},{"label":{"fa":"کد فنی جایگزین","tr":"Alternatif OEM Kodu","en":"Cross-Reference OEM"},"value":"7701477023"}]',
-  138.00, 3850000, 0, 24, 130, '/assets/renault/prod_timing_belt.webp', 'timing', 1, 1
+  138.00, 8970000, 4761.00, 0, 24, 130, '/assets/renault/prod_timing_belt.webp', 'timing', 1, 1
 ),
 (
   (SELECT id FROM vehicles WHERE slug = 'talisman' LIMIT 1),
@@ -530,7 +577,7 @@ INSERT IGNORE INTO parts (
   'Almanya Üretimi (LuK / Mais Orijinal)',
   'Made in Germany (LuK / Renault OEM)',
   '[{"label":{"fa":"سازگاری گیربکس","tr":"Uyumlu Şanzıman Tipi","en":"Transmission Code"},"value":"Renault EDC DC4 / DW5"},{"label":{"fa":"قطر صفحه کلاچ","tr":"Kavrama Çapı","en":"Clutch Disc Diameter"},"value":"215 mm / Dual Friction"},{"label":{"fa":"تجهیزات همراه","tr":"Set İçeriği","en":"Kit Contents"},"value":"Clutch Drum + Fork A/B + Bearings"}]',
-  495.00, 18900000, 0, 9, 120, '/assets/renault/prod_edc_clutch.webp', 'clutch', 1, 1
+  495.00, 32175000, 17077.50, 0, 9, 120, '/assets/renault/prod_edc_clutch.webp', 'clutch', 1, 1
 ),
 (
   (SELECT id FROM vehicles WHERE slug = 'l90' LIMIT 1),
@@ -551,22 +598,5 @@ INSERT IGNORE INTO parts (
   'Bursa Valeo / Mais Orijinal Üretim',
   'Made in France / Turkey (Valeo OEM)',
   '[{"label":{"fa":"استاندارد گاز مبرد","tr":"Soğutucu Gaz Tipi","en":"Refrigerant Spec"},"value":"R134a / R1234yf Dual-Spec"},{"label":{"fa":"فشار تست هیدرولیک","tr":"Test Basıncı","en":"Pressure Tested"},"value":"2.5 Bar Leak-Verified"},{"label":{"fa":"ساختار شبکه","tr":"Malzeme Yapısı","en":"Material Construction"},"value":"3003 Aluminum + Digital LIN-Bus"}]',
-  98.00, 3450000, 0, 22, 110, '/assets/renault/prod_ac_radiator.webp', 'radiator', 1, 1
-);
-
--- ----------------------------------------------------------------------------
--- 12. Idempotent Initial Supplier Application Seed
--- ----------------------------------------------------------------------------
-INSERT IGNORE INTO supplier_applications (
-  reference_code, company_name, contact_person, mobile, email, city, part_categories, notes, status
-) VALUES (
-  'SUP-734120',
-  'بازرگانی قطعات اصلی پارس رنو',
-  'حسین رضایی',
-  '09123344556',
-  'import@renoarman.com',
-  'تهران',
-  'engine,brakes,suspension',
-  'واردکننده مستقیم قطعات اصلی رنو مگان، تالیسمان و کولئوس از فرانسه',
-  'pending'
+  98.00, 6370000, 3381.00, 0, 22, 110, '/assets/renault/prod_ac_radiator.webp', 'radiator', 1, 1
 );

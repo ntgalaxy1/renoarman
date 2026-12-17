@@ -322,10 +322,12 @@ try {
     if ($newlyCreatedWebpPath !== null) {
         cleanupManagedWebpFile($newlyCreatedWebpPath);
     }
-    error_log('[RENOARMAN api/admin/vehicles/save.php] ' . $e->getMessage());
-    sendJson([
-        'ok' => false,
-        'success' => false,
-        'error' => trMsg($lang, 'خطای سرور در ذخیره مدل خودرو.', 'Araç modeli kaydedilirken sunucu hatası.', 'Server error while saving vehicle model.'),
-    ], 500);
+    sendSafeDatabaseExceptionResponse(
+        $e,
+        $lang,
+        'RENOARMAN api/admin/vehicles/save.php',
+        'خطای سرور در ذخیره مدل خودرو.',
+        'Araç modeli kaydedilirken sunucu hatası.',
+        'Server error while saving vehicle model.'
+    );
 }

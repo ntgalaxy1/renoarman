@@ -1,7 +1,12 @@
 import React from 'react';
 import { Printer, X } from 'lucide-react';
 import { CustomerOrder, Language } from '../../types/store';
-import { formatPriceByLanguage, getDirectionForLanguage } from '../../utils/storeLogic';
+import { getDirectionForLanguage } from '../../utils/storeLogic';
+import {
+  DEFAULT_USD_TO_IRT_RATE,
+  DEFAULT_USD_TO_TRY_RATE,
+  formatCurrencyAmount,
+} from '../../utils/currencyLogic';
 
 interface AdminShippingLabelModalProps {
   lang: Language;
@@ -15,6 +20,26 @@ export const AdminShippingLabelModal: React.FC<AdminShippingLabelModalProps> = (
   onClose,
 }) => {
   const dir = getDirectionForLanguage(lang);
+  const activeCur = order.currencyCode || (lang === 'fa' ? 'IRT' : lang === 'tr' ? 'TRY' : 'USD');
+  const rateIrt = order.exchangeRateIrt || DEFAULT_USD_TO_IRT_RATE;
+  const rateTry = order.exchangeRateTry || DEFAULT_USD_TO_TRY_RATE;
+  const totalIrt = order.totalIrt ?? Math.round(order.totalUsd * rateIrt);
+  const totalIrr = order.totalIrr ?? totalIrt * 10;
+  const totalTry = order.totalTry ?? Number((order.totalUsd * rateTry).toFixed(2));
+  const subtotalIrt = order.subtotalIrt ?? Math.round(order.subtotalUsd * rateIrt);
+  const shippingIrt = order.shippingIrt ?? Math.round(order.shippingUsd * rateIrt);
+  const subtotalTry = Number((order.subtotalUsd * rateTry).toFixed(2));
+  const shippingTry = Number((order.shippingUsd * rateTry).toFixed(2));
+
+  const fmtByOrderCurrency = (usd: number, irt?: number, irr?: number, tryAmt?: number) => {
+    const resolvedIrt = irt ?? Math.round(usd * rateIrt);
+    const resolvedIrr = irr ?? resolvedIrt * 10;
+    const resolvedTry = tryAmt ?? Number((usd * rateTry).toFixed(2));
+    if (activeCur === 'IRT') return formatCurrencyAmount(resolvedIrt, 'IRT', lang);
+    if (activeCur === 'IRR') return formatCurrencyAmount(resolvedIrr, 'IRR', lang);
+    if (activeCur === 'TRY') return formatCurrencyAmount(resolvedTry, 'TRY', lang);
+    return formatCurrencyAmount(usd, 'USD', lang);
+  };
 
   return (
     <div
@@ -71,7 +96,8 @@ export const AdminShippingLabelModal: React.FC<AdminShippingLabelModalProps> = (
             <div className="text-end font-mono">
               <div className="text-sm font-black text-slate-950">{order.orderId}</div>
               <div className="text-[11px] text-slate-600">
-                {new Date(order.createdAt).toLocaleString(lang === 'fa' ? 'fa-IR' : 'en-GB')}
+                {new Date(order.createdAt).toLocaleString(lang === 'fa' ? 'fa-IR' : 'en-GB')} ·{' '}
+                <span className="font-bold text-slate-900">{activeCur}</span>
               </div>
               {order.trackingCode && (
                 <div className="mt-1 inline-block px-2 py-0.5 rounded bg-amber-100 border border-amber-400 text-slate-950 font-bold text-xs">
@@ -127,18 +153,29 @@ export const AdminShippingLabelModal: React.FC<AdminShippingLabelModalProps> = (
                 </tr>
               </thead>
               <tbody>
-                {order.items.map((item, idx) => (
-                  <tr key={`${item.oemCode}-${idx}`} className="border-t border-slate-200">
-                    <td dir="ltr" className="py-2 px-3 font-mono font-bold text-slate-900">
-                      {item.oemCode}
-                    </td>
-                    <td className="py-2 px-3 font-semibold text-slate-800">{item.title[lang]}</td>
-                    <td className="py-2 px-3 text-center font-mono font-bold">{item.quantity}</td>
-                    <td className="py-2 px-3 text-end font-mono font-bold">
-                      {formatPriceByLanguage(item.unitPriceUsd * item.quantity, lang)}
-                    </td>
-                  </tr>
-                ))}
+                {order.items.map((item, idx) => {
+                  const lineUsd = item.unitPriceUsd * item.quantity;
+                  const lineIrt =
+                    item.unitPriceIrt !== undefined
+                      ? item.unitPriceIrt * item.quantity
+                      : Math.round(lineUsd * rateIrt);
+                  const lineTry =
+                    item.unitPriceTry !== undefined
+                      ? Number((item.unitPriceTry * item.quantity).toFixed(2))
+                      : Number((lineUsd * rateTry).toFixed(2));
+                  return (
+                    <tr key={`${item.oemCode}-${idx}`} className="border-t border-slate-200">
+                      <td dir="ltr" className="py-2 px-3 font-mono font-bold text-slate-900">
+                        {item.oemCode}
+                      </td>
+                      <td className="py-2 px-3 font-semibold text-slate-800">{item.title[lang]}</td>
+                      <td className="py-2 px-3 text-center font-mono font-bold">{item.quantity}</td>
+                      <td className="py-2 px-3 text-end font-mono font-bold tabular-nums">
+                        {fmtByOrderCurrency(lineUsd, lineIrt, lineIrt * 10, lineTry)}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -147,21 +184,29 @@ export const AdminShippingLabelModal: React.FC<AdminShippingLabelModalProps> = (
           <div className="flex flex-col items-end gap-1 text-xs border-t border-slate-300 pt-3">
             <div>
               <span className="text-slate-600">{lang === 'fa' ? 'جمع اقلام:' : 'Subtotal:'} </span>
-              <span className="font-mono font-bold">{formatPriceByLanguage(order.subtotalUsd, lang)}</span>
+              <span className="font-mono font-bold tabular-nums">
+                {fmtByOrderCurrency(order.subtotalUsd, subtotalIrt, subtotalIrt * 10, subtotalTry)}
+              </span>
             </div>
             <div>
               <span className="text-slate-600">{lang === 'fa' ? 'هزینه ارسال:' : 'Shipping:'} </span>
-              <span className="font-mono font-bold">
+              <span className="font-mono font-bold tabular-nums">
                 {order.shippingUsd === 0
                   ? lang === 'fa'
                     ? 'رایگان'
                     : 'Free'
-                  : formatPriceByLanguage(order.shippingUsd, lang)}
+                  : fmtByOrderCurrency(order.shippingUsd, shippingIrt, shippingIrt * 10, shippingTry)}
               </span>
             </div>
             <div className="text-sm font-black text-slate-950 pt-1">
               <span>{lang === 'fa' ? 'مبلغ نهایی قابل پرداخت / پرداخت‌شده:' : 'Grand Total:'} </span>
-              <span className="font-mono">{formatPriceByLanguage(order.totalUsd, lang)}</span>
+              <span className="font-mono tabular-nums">
+                {fmtByOrderCurrency(order.totalUsd, totalIrt, totalIrr, totalTry)}
+              </span>
+            </div>
+            <div dir="ltr" className="text-[11px] font-mono text-slate-600 tabular-nums pt-0.5">
+              IRT: {totalIrt.toLocaleString('en-US')} · IRR: {totalIrr.toLocaleString('en-US')} · USD: $
+              {order.totalUsd.toFixed(2)} · TRY: ₺{totalTry.toFixed(2)}
             </div>
           </div>
         </div>

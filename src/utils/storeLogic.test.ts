@@ -161,21 +161,21 @@ test('Admin catalog CRUD helpers upsert, update pricing/stock, and delete spare 
 
 test('calculateCartTotals computes itemCount, subtotal, free shipping threshold, and total', () => {
   const smallCart = calculateCartTotals(
-    [{ partId: 'ren-152089599r', quantity: 2 }], // 2 * $46 = $92 (< $150 -> $12 shipping)
+    [{ partId: 'ren-152089599r', quantity: 2 }], // 2 * $14 = $28 (< $150 -> $12 shipping)
     RENAULT_SPARE_PARTS
   );
   assert.equal(smallCart.itemCount, 2);
-  assert.equal(smallCart.subtotalUsd, 92);
+  assert.equal(smallCart.subtotalUsd, 28);
   assert.equal(smallCart.shippingUsd, 12);
-  assert.equal(smallCart.totalUsd, 104);
+  assert.equal(smallCart.totalUsd, 40);
 
   const freeShippingCart = calculateCartTotals(
-    [{ partId: 'ren-402060010r', quantity: 1 }], // $164 (>= $150 -> $0 shipping)
+    [{ partId: 'ren-302057505r', quantity: 1 }], // $495 (>= $150 -> $0 shipping)
     RENAULT_SPARE_PARTS
   );
-  assert.equal(freeShippingCart.subtotalUsd, 164);
+  assert.equal(freeShippingCart.subtotalUsd, 495);
   assert.equal(freeShippingCart.shippingUsd, 0);
-  assert.equal(freeShippingCart.totalUsd, 164);
+  assert.equal(freeShippingCart.totalUsd, 495);
 });
 
 test('apiService contract supports registration, token memory storage, parts listing, and order creation', async () => {
@@ -203,12 +203,22 @@ test('apiService contract supports registration, token memory storage, parts lis
 
   const orderRes = await apiService.createOrder(
     regRes.user!,
-    regRes.user!.fullAddress,
+    {
+      deliveryAddress: regRes.user!.fullAddress,
+      contactMobile: regRes.user!.mobileNumber,
+      deliveryMethod: 'standard',
+      paymentMethod: 'online',
+      currencyCode: 'TRY',
+    },
     [{ partId: 'ren-402060010R'.toLowerCase(), quantity: 1 }],
     'tr'
   );
   assert.equal(orderRes.ok, true);
   assert.ok(orderRes.order?.orderId.startsWith('RNP-'));
+  assert.equal(orderRes.order?.currencyCode, 'TRY');
+  assert.ok((orderRes.order?.totalIrt ?? 0) > 0);
+  assert.equal(orderRes.order?.totalIrr, (orderRes.order?.totalIrt ?? 0) * 10);
+  assert.ok((orderRes.order?.totalTry ?? 0) > 0);
 
   setAuthToken(null);
   assert.equal(getAuthToken(), null);
@@ -332,13 +342,13 @@ test('normalizeLocalizedDigits and new auth, reset, and checkout validators enfo
   assert.equal(goodCheckout.valid, true);
 
   const expressCart = calculateCartTotals(
-    [{ partId: 'ren-402060010r', quantity: 1 }],
+    [{ partId: 'ren-402060010r', quantity: 2 }],
     RENAULT_SPARE_PARTS,
     'express'
   );
-  assert.equal(expressCart.subtotalUsd, 164);
+  assert.equal(expressCart.subtotalUsd, 176);
   assert.equal(expressCart.shippingUsd, 18);
-  assert.equal(expressCart.totalUsd, 182);
+  assert.equal(expressCart.totalUsd, 194);
 });
 
 test('normalizeBackendUser and normalizeBackendOrder map snake_case PHP payloads cleanly without exposing secrets', () => {

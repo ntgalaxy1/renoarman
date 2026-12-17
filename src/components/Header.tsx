@@ -1,7 +1,8 @@
 import React, { useId, useState } from 'react';
 import { Download, Search, ShoppingCart, User } from 'lucide-react';
-import { CustomerAccount, Language, PartCategoryId } from '../types/store';
+import { CurrencyCode, CustomerAccount, Language, PartCategoryId } from '../types/store';
 import { UIStrings } from '../data/translations';
+import { CURRENCY_OPTIONS } from '../utils/currencyLogic';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 /**
@@ -309,8 +310,10 @@ export const RenoArmanCombinedLogo: React.FC<{
 
 interface HeaderProps {
   lang: Language;
+  currency: CurrencyCode;
   t: UIStrings;
   onSelectLang: (lang: Language) => void;
+  onSelectCurrency: (currency: CurrencyCode) => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   cartCount: number;
@@ -323,8 +326,10 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   lang,
+  currency,
   t,
   onSelectLang,
+  onSelectCurrency,
   searchQuery,
   onSearchChange,
   cartCount,
@@ -491,8 +496,28 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           </div>
 
-          {/* 4. Utility Actions: Language Switcher (sm+), Account, Optional PWA & Primary Gold Cart CTA */}
+          {/* 4. Utility Actions: Currency, Language Switcher (sm+), Account, Optional PWA & Primary Gold Cart CTA */}
           <div className="order-2 lg:order-4 flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
+            <label htmlFor="header-currency-select" className="sr-only">
+              {lang === 'fa' ? 'انتخاب واحد پول' : lang === 'tr' ? 'Para Birimi Seçimi' : 'Select Currency'}
+            </label>
+            <select
+              id="header-currency-select"
+              data-testid="header-currency-select"
+              value={currency}
+              onChange={(e) => onSelectCurrency(e.target.value as CurrencyCode)}
+              aria-label={
+                lang === 'fa' ? 'واحد پول نمایش قیمت' : lang === 'tr' ? 'Para Birimi' : 'Display Currency'
+              }
+              className="rounded-lg bg-[#161616] border border-[#F7C300]/40 px-2 py-1.5 sm:py-1 text-[11px] font-extrabold text-[#F7C300] font-latin focus:border-[#F7C300] focus:outline-none cursor-pointer shrink-0"
+            >
+              {CURRENCY_OPTIONS.map((opt) => (
+                <option key={opt.code} value={opt.code} className="bg-[#141414] text-[#FFFFFF]">
+                  {opt.shortLabel[lang]}
+                </option>
+              ))}
+            </select>
+
             <div
               role="group"
               aria-label="Language Switcher"

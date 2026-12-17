@@ -150,13 +150,13 @@ try {
             vehicle_id, category_id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
             name_fa, name_tr, name_en, description_fa, description_tr, description_en,
             origin_fa, origin_tr, origin_en, specs_json,
-            price, price_toman, is_call_for_price, stock_qty, featured_priority,
+            price, price_toman, price_try, is_call_for_price, stock_qty, featured_priority,
             image_path, svg_diagram_type, is_featured, is_active
          ) VALUES (
             :vehicle_id, :category_id, :slug, :oem_code, :cross_ref_codes, :category, :renault_model, :engine_codes,
             :name_fa, :name_tr, :name_en, :description_fa, :description_tr, :description_en,
             :origin_fa, :origin_tr, :origin_en, :specs_json,
-            :price, :price_toman, :is_call_for_price, :stock_qty, :featured_priority,
+            :price, :price_toman, :price_try, :is_call_for_price, :stock_qty, :featured_priority,
             :image_path, :svg_diagram_type, :is_featured, :is_active
          )'
     );
@@ -189,6 +189,11 @@ try {
     } else {
         $insertStmt->bindValue(':price_toman', (int) $data['price_toman'], PDO::PARAM_INT);
     }
+    if ($data['price_try'] === null) {
+        $insertStmt->bindValue(':price_try', null, PDO::PARAM_NULL);
+    } else {
+        $insertStmt->bindValue(':price_try', number_format((float) $data['price_try'], 2, '.', ''), PDO::PARAM_STR);
+    }
     $insertStmt->bindValue(':is_call_for_price', (int) ($data['is_call_for_price'] ?? 0), PDO::PARAM_INT);
     $insertStmt->bindValue(':stock_qty', (int) $data['stock_qty'], PDO::PARAM_INT);
     $insertStmt->bindValue(':featured_priority', (int) $data['featured_priority'], PDO::PARAM_INT);
@@ -208,7 +213,7 @@ try {
         'SELECT id, vehicle_id, category_id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
                 name_fa, name_tr, name_en, description_fa, description_tr, description_en,
                 origin_fa, origin_tr, origin_en, specs_json,
-                price, price_toman, is_call_for_price, stock_qty, featured_priority, image_path,
+                price, price_toman, price_try, is_call_for_price, stock_qty, featured_priority, image_path,
                 svg_diagram_type, is_featured, is_active, created_at, updated_at
          FROM parts
          WHERE id = :id

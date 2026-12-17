@@ -98,7 +98,7 @@ try {
                     p.name_fa, p.name_tr, p.name_en,
                     p.description_fa, p.description_tr, p.description_en,
                     p.origin_fa, p.origin_tr, p.origin_en, p.specs_json,
-                    p.price, p.price_toman, p.is_call_for_price, p.stock_qty,
+                    p.price, p.price_toman, p.price_try, p.is_call_for_price, p.stock_qty,
                     p.featured_priority, p.image_path, p.svg_diagram_type,
                     p.is_featured, p.is_active, p.created_at, p.updated_at
              {$joinSql}

@@ -59,8 +59,6 @@ try {
     $stmt->execute();
     $user = $stmt->fetch();
 
-    $previewToken = null;
-
     if ($user) {
         $rawToken = bin2hex(random_bytes(32));
         $tokenHash = hash('sha256', $rawToken);
@@ -89,29 +87,19 @@ try {
 
         $pdo->commit();
 
-        $mailDispatched = dispatchPasswordResetEmail(
+        dispatchPasswordResetEmail(
             (string) $user['email'],
             (string) $user['full_name'],
             $rawToken,
             $lang
         );
-
-        // Expose preview token ONLY when server explicitly enables dev/preview mail mode
-        if (!$mailDispatched && isPreviewMailMode()) {
-            $previewToken = $rawToken;
-        }
     }
 
-    $response = [
+    sendJson([
         'ok' => true,
         'success' => true,
         'message' => $uniformSuccessMessage,
-    ];
-    if ($previewToken !== null) {
-        $response['previewResetToken'] = $previewToken;
-    }
-
-    sendJson($response, 200);
+    ], 200);
 } catch (Throwable $e) {
     if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();

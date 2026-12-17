@@ -1,9 +1,14 @@
 import React, { useState } from 'react';
 import { Check, Minus, Plus, ShoppingBag, X } from 'lucide-react';
-import { CategoryRecord, Language, SparePart } from '../types/store';
+import { CategoryRecord, CurrencyCode, CurrencyRates, Language, SparePart } from '../types/store';
 import { UIStrings } from '../data/translations';
 import { RENAULT_MODELS, PART_CATEGORIES } from '../data/renaultParts';
-import { formatPriceByLanguage } from '../utils/storeLogic';
+import {
+  formatCurrencyAmount,
+  formatPartPrimaryPrice,
+  pickAmountByCurrency,
+  resolvePartPrices,
+} from '../utils/currencyLogic';
 import { resolveUploadedPreviewImage } from '../services/apiService';
 import { PartMediaBox } from './PartTechnicalIllustration';
 
@@ -11,6 +16,8 @@ interface ProductDetailModalProps {
   part: SparePart | null;
   categories?: CategoryRecord[];
   lang: Language;
+  currency: CurrencyCode;
+  currencyRates: CurrencyRates;
   t: UIStrings;
   onClose: () => void;
   onAddToCart: (partId: string, quantity: number) => void;
@@ -20,6 +27,8 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   part,
   categories,
   lang,
+  currency,
+  currencyRates,
   t,
   onClose,
   onAddToCart,
@@ -118,14 +127,75 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 {part.name[lang]}
               </h2>
 
-              <div className="mt-2.5 text-lg sm:text-xl font-bold font-mono tabular-nums text-slate-900">
-                {part.callForPrice
-                  ? lang === 'fa'
-                    ? 'استعلام لحظه‌ای قیمت (تماس با ۰۲۱۳۳۹۵۸۴۰۶)'
-                    : lang === 'tr'
-                    ? 'Güncel Fiyat Sorunuz (02133958406)'
-                    : 'Call for Price (+98 21 3395 8406)'
-                  : formatPriceByLanguage(part.priceUsd, lang, part.priceToman)}
+              <div className="mt-2.5 space-y-2.5">
+                <div className="text-lg sm:text-xl font-bold font-mono tabular-nums text-slate-900">
+                  {part.callForPrice
+                    ? lang === 'fa'
+                      ? 'استعلام لحظه‌ای قیمت (تماس با ۰۲۱۳۳۹۵۸۴۰۶)'
+                      : lang === 'tr'
+                      ? 'Güncel Fiyat Sorunuz (02133958406)'
+                      : 'Call for Price (+98 21 3395 8406)'
+                    : formatPartPrimaryPrice(part, currency, lang, currencyRates)}
+                </div>
+
+                {!part.callForPrice && (() => {
+                  const resolved = resolvePartPrices(part, currencyRates);
+                  return (
+                    <div
+                      data-testid="pdp-tricurrency-breakdown"
+                      className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2"
+                    >
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <div className="flex flex-col">
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            {lang === 'fa' ? 'تومان (IRT)' : 'Iranian Toman (IRT)'}
+                            {resolved.isTomanOverride ? (lang === 'fa' ? ' · ثابت' : ' · Fixed') : ''}
+                          </span>
+                          <span className="font-mono tabular-nums font-bold text-slate-900">
+                            {formatCurrencyAmount(resolved.irt, 'IRT', lang)}
+                          </span>
+                        </div>
+                        <div className="flex flex-col">
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            {lang === 'fa' ? 'ریال (IRR)' : 'Iranian Rial (IRR)'}
+                          </span>
+                          <span className="font-mono tabular-nums font-bold text-slate-900">
+                            {formatCurrencyAmount(resolved.irr, 'IRR', lang)}
+                          </span>
+                        </div>
+                        <div className="flex flex-col">
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            {lang === 'fa' ? 'دلار آمریکا (USD)' : 'US Dollar (USD)'}
+                          </span>
+                          <span className="font-mono tabular-nums font-bold text-slate-900">
+                            {formatCurrencyAmount(resolved.usd, 'USD', lang)}
+                          </span>
+                        </div>
+                        <div className="flex flex-col">
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            {lang === 'fa' ? 'لیر ترکیه (TRY)' : 'Turkish Lira (TRY)'}
+                            {resolved.isTryOverride ? (lang === 'fa' ? ' · ثابت' : ' · Fixed') : ''}
+                          </span>
+                          <span className="font-mono tabular-nums font-bold text-slate-900">
+                            {formatCurrencyAmount(resolved.tryAmount, 'TRY', lang)}
+                          </span>
+                        </div>
+                      </div>
+                      <div
+                        dir="ltr"
+                        className="pt-1.5 border-t border-slate-200 text-[10.5px] font-mono tabular-nums text-slate-500"
+                      >
+                        1 USD = {currencyRates.usdToIrt.toLocaleString('en-US')} IRT /{' '}
+                        {currencyRates.usdToIrr.toLocaleString('en-US')} IRR ·{' '}
+                        {currencyRates.usdToTry.toLocaleString('en-US', {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}{' '}
+                        TRY
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <p className="mt-2.5 text-xs sm:text-sm text-slate-600 leading-relaxed">
@@ -163,47 +233,79 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
             {/* Purchase Action Bar with 3D buttons */}
             <div className="mt-6 pt-4 border-t border-slate-200 flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-1 rounded-md">
-                <button
-                  type="button"
-                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                  aria-label="Decrease quantity"
-                  className="p-2.5 rounded-md btn-3d-light cursor-pointer"
+              {part.callForPrice ? (
+                <a
+                  href="tel:+982133958406"
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-md btn-3d-amber font-bold text-sm"
                 >
-                  <Minus className="w-4 h-4" />
-                </button>
-                <span className="px-3 text-sm font-mono tabular-nums font-bold text-slate-900">
-                  {quantity}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setQuantity((q) => Math.min(part.stockCount, q + 1))}
-                  aria-label="Increase quantity"
-                  className="p-2.5 rounded-md btn-3d-light cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                </button>
-              </div>
+                  {lang === 'fa'
+                    ? 'تماس برای استعلام قیمت روز: ۰۲۱۳۳۹۵۸۴۰۶'
+                    : lang === 'tr'
+                    ? 'Güncel Fiyat İçin Arayın: +98 21 3395 8406'
+                    : 'Call for Live Quote: +98 21 3395 8406'}
+                </a>
+              ) : part.stockCount <= 0 ? (
+                <div className="w-full text-center py-2.5 px-4 rounded-md bg-slate-100 text-slate-500 font-bold text-sm">
+                  {lang === 'fa'
+                    ? 'این قطعه در حال حاضر ناموجود است'
+                    : lang === 'tr'
+                    ? 'Bu parça şu anda stokta yok'
+                    : 'This part is currently out of stock'}
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center gap-1 rounded-md">
+                    <button
+                      type="button"
+                      onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                      aria-label="Decrease quantity"
+                      className="p-2.5 rounded-md btn-3d-light cursor-pointer"
+                    >
+                      <Minus className="w-4 h-4" />
+                    </button>
+                    <span className="px-3 text-sm font-mono tabular-nums font-bold text-slate-900">
+                      {quantity}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setQuantity((q) => Math.min(part.stockCount, q + 1))}
+                      aria-label="Increase quantity"
+                      className="p-2.5 rounded-md btn-3d-light cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
 
-              <button
-                type="button"
-                onClick={handleAdd}
-                className={`flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-md font-bold text-sm cursor-pointer ${
-                  justAdded ? 'btn-3d-emerald' : 'btn-3d-amber'
-                }`}
-              >
-                {justAdded ? (
-                  <>
-                    <Check className="w-4 h-4 shrink-0" />
-                    <span>{t.addedToCart}</span>
-                  </>
-                ) : (
-                  <>
-                    <ShoppingBag className="w-4 h-4 shrink-0" />
-                    <span>{t.addToCart}</span>
-                  </>
-                )}
-              </button>
+                  <button
+                    type="button"
+                    onClick={handleAdd}
+                    className={`flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-md font-bold text-sm cursor-pointer ${
+                      justAdded ? 'btn-3d-emerald' : 'btn-3d-amber'
+                    }`}
+                  >
+                    {justAdded ? (
+                      <>
+                        <Check className="w-4 h-4 shrink-0" />
+                        <span>{t.addedToCart}</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShoppingBag className="w-4 h-4 shrink-0" />
+                        <span>
+                          {t.addToCart}
+                          {quantity > 1
+                            ? ` (${formatCurrencyAmount(
+                                pickAmountByCurrency(resolvePartPrices(part, currencyRates), currency) * quantity,
+                                currency,
+                                lang
+                              )})`
+                            : ''}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

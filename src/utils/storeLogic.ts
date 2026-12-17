@@ -533,7 +533,13 @@ export function deleteSparePartById(catalog: SparePart[], partId: string): Spare
 export function updatePartPricingAndStock(
   catalog: SparePart[],
   partId: string,
-  updates: { priceUsd?: number; priceToman?: number; stockCount?: number; callForPrice?: boolean }
+  updates: {
+    priceUsd?: number;
+    priceToman?: number;
+    priceTry?: number;
+    stockCount?: number;
+    callForPrice?: boolean;
+  }
 ): SparePart[] {
   return catalog.map((p) => {
     if (p.id !== partId) return p;
@@ -547,6 +553,10 @@ export function updatePartPricingAndStock(
         typeof updates.priceToman === 'number' && !Number.isNaN(updates.priceToman) && updates.priceToman >= 0
           ? updates.priceToman
           : p.priceToman,
+      priceTry:
+        typeof updates.priceTry === 'number' && !Number.isNaN(updates.priceTry) && updates.priceTry >= 0
+          ? Number(updates.priceTry.toFixed(2))
+          : p.priceTry,
       stockCount:
         typeof updates.stockCount === 'number' && !Number.isNaN(updates.stockCount) && updates.stockCount >= 0
           ? Math.floor(updates.stockCount)
@@ -673,6 +683,18 @@ export function validateAdminPartInput(
         : lang === 'tr'
         ? 'Toman fiyatı negatif olmayan tam sayı olmalıdır.'
         : 'Price (Toman) must be a non-negative integer.';
+  }
+
+  if (
+    input.priceTry !== undefined &&
+    (typeof input.priceTry !== 'number' || !Number.isFinite(input.priceTry) || input.priceTry < 0)
+  ) {
+    errors.priceTry =
+      lang === 'fa'
+        ? 'قیمت لیر ترکیه باید عدد غیرمنفی معتبر باشد.'
+        : lang === 'tr'
+        ? 'TL fiyatı negatif olmayan geçerli bir sayı olmalıdır.'
+        : 'Price (TRY) must be a valid non-negative decimal.';
   }
 
   if (

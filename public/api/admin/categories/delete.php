@@ -170,10 +170,12 @@ try {
     if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
-    error_log('[RENOARMAN api/admin/categories/delete.php] ' . $e->getMessage());
-    sendJson([
-        'ok' => false,
-        'success' => false,
-        'error' => trMsg($lang, 'خطای سرور در حذف دسته‌بندی.', 'Kategori silinirken sunucu hatası.', 'Server error while deleting category.'),
-    ], 500);
+    sendSafeDatabaseExceptionResponse(
+        $e,
+        $lang,
+        'RENOARMAN api/admin/categories/delete.php',
+        'خطای سرور در حذف دسته‌بندی.',
+        'Kategori silinirken sunucu hatası.',
+        'Server error while deleting category.'
+    );
 }

@@ -60,7 +60,7 @@ try {
         'SELECT id, vehicle_id, category_id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
                 name_fa, name_tr, name_en, description_fa, description_tr, description_en,
                 origin_fa, origin_tr, origin_en, specs_json,
-                price, price_toman, is_call_for_price, stock_qty, featured_priority, image_path,
+                price, price_toman, price_try, is_call_for_price, stock_qty, featured_priority, image_path,
                 svg_diagram_type, is_featured, is_active, created_at, updated_at
          FROM parts
          WHERE id = :id
@@ -177,6 +177,19 @@ try {
                 $fieldErrors['price_toman'] = trMsg($lang, 'قیمت تومان نامعتبر است.', 'Toman fiyatı geçersiz.', 'price_toman must be a non-negative integer.');
             } else {
                 $updates['price_toman'] = [$priceToman, PDO::PARAM_INT];
+            }
+        }
+    }
+
+    if (array_key_exists('price_try', $input)) {
+        if ($input['price_try'] === null || $input['price_try'] === '') {
+            $updates['price_try'] = [null, PDO::PARAM_NULL];
+        } else {
+            $priceTry = parseNonNegativeDecimal($input['price_try']);
+            if ($priceTry === null) {
+                $fieldErrors['price_try'] = trMsg($lang, 'قیمت لیر ترکیه نامعتبر است.', 'TL fiyatı geçersiz.', 'price_try must be a non-negative decimal.');
+            } else {
+                $updates['price_try'] = [number_format($priceTry, 2, '.', ''), PDO::PARAM_STR];
             }
         }
     }
@@ -382,7 +395,7 @@ try {
         'SELECT id, vehicle_id, category_id, slug, oem_code, cross_ref_codes, category, renault_model, engine_codes,
                 name_fa, name_tr, name_en, description_fa, description_tr, description_en,
                 origin_fa, origin_tr, origin_en, specs_json,
-                price, price_toman, is_call_for_price, stock_qty, featured_priority, image_path,
+                price, price_toman, price_try, is_call_for_price, stock_qty, featured_priority, image_path,
                 svg_diagram_type, is_featured, is_active, created_at, updated_at
          FROM parts
          WHERE id = :id
@@ -392,12 +405,16 @@ try {
     $reloadStmt->execute();
     $updatedRow = $reloadStmt->fetch();
 
-    if ($updatedRow && (isset($updates['price']) || isset($updates['price_toman']))) {
+    if ($updatedRow && (isset($updates['price']) || isset($updates['price_toman']) || isset($updates['price_try']) || isset($updates['is_call_for_price']))) {
         $oldP = (float) ($existing['price'] ?? 0);
         $newP = (float) ($updatedRow['price'] ?? $oldP);
         $oldPt = isset($existing['price_toman']) && $existing['price_toman'] !== null ? (int) $existing['price_toman'] : null;
         $newPt = isset($updatedRow['price_toman']) && $updatedRow['price_toman'] !== null ? (int) $updatedRow['price_toman'] : null;
-        if ($oldP !== $newP || $oldPt !== $newPt) {
+        $oldPtry = isset($existing['price_try']) && $existing['price_try'] !== null ? (float) $existing['price_try'] : null;
+        $newPtry = isset($updatedRow['price_try']) && $updatedRow['price_try'] !== null ? (float) $updatedRow['price_try'] : null;
+        $oldCfp = (int) ($existing['is_call_for_price'] ?? 0) === 1;
+        $newCfp = (int) ($updatedRow['is_call_for_price'] ?? 0) === 1;
+        if ($oldP !== $newP || $oldPt !== $newPt || $oldPtry !== $newPtry || $oldCfp !== $newCfp) {
             recordPartPriceHistory(
                 $pdo,
                 $partId,
@@ -406,7 +423,13 @@ try {
                 $oldPt,
                 $newPt,
                 (string) ($admin['email'] ?? 'admin@renoarman.com'),
-                'admin_part_update'
+                'admin_part_update',
+                $oldPtry,
+                $newPtry,
+                (string) ($updatedRow['oem_code'] ?? $existing['oem_code'] ?? ''),
+                $oldCfp,
+                $newCfp,
+                'TRI'
             );
         }
     }

@@ -12,10 +12,19 @@ import {
   PaymentRecord,
   PaymentVerificationStatus,
 } from '../../types/store';
+import { formatCurrencyAmount } from '../../utils/currencyLogic';
 
 interface AdminPaymentsTabProps {
   lang: Language;
   payments: PaymentRecord[];
+  summary?: {
+    verifiedRevenueToman: number;
+    verifiedRevenueIrr: number;
+    verifiedRevenueUsd: number;
+    verifiedRevenueTry: number;
+    pendingCount: number;
+    approvedCount: number;
+  };
   statusFilter: PaymentVerificationStatus | 'all';
   searchQuery: string;
   isLoading: boolean;
@@ -45,6 +54,7 @@ const PAY_STATUS_LABELS: Record<PaymentVerificationStatus, { fa: string; tr: str
 export const AdminPaymentsTab: React.FC<AdminPaymentsTabProps> = ({
   lang,
   payments,
+  summary,
   statusFilter,
   searchQuery,
   isLoading,
@@ -83,6 +93,40 @@ export const AdminPaymentsTab: React.FC<AdminPaymentsTabProps> = ({
 
   return (
     <section data-testid="admin-payments-tab" className="space-y-4 min-w-0">
+      {summary && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="rounded-xl bg-[#111622] border border-slate-800 p-3.5">
+            <div className="text-slate-400 font-bold">
+              {lang === 'fa' ? 'درآمد تاییدشده (تومان / ریال)' : 'Verified Revenue (IRT / IRR)'}
+            </div>
+            <div className="text-sm font-black text-[#F7C300] font-mono tabular-nums mt-1">
+              {formatCurrencyAmount(summary.verifiedRevenueToman, 'IRT', lang)}
+            </div>
+            <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+              {formatCurrencyAmount(summary.verifiedRevenueIrr, 'IRR', lang)}
+            </div>
+          </div>
+          <div className="rounded-xl bg-[#111622] border border-slate-800 p-3.5">
+            <div className="text-slate-400 font-bold">
+              {lang === 'fa' ? 'درآمد تاییدشده (دلار / لیر)' : 'Verified Revenue (USD / TRY)'}
+            </div>
+            <div dir="ltr" className="text-sm font-black text-emerald-300 font-mono tabular-nums mt-1">
+              {formatCurrencyAmount(summary.verifiedRevenueUsd, 'USD', lang)} ·{' '}
+              {formatCurrencyAmount(summary.verifiedRevenueTry, 'TRY', lang)}
+            </div>
+          </div>
+          <div className="rounded-xl bg-[#111622] border border-slate-800 p-3.5">
+            <div className="text-slate-400 font-bold">
+              {lang === 'fa' ? 'وضعیت تراکنش‌ها' : 'Verification Queue'}
+            </div>
+            <div className="text-sm font-black text-white font-mono tabular-nums mt-1">
+              {summary.approvedCount} {lang === 'fa' ? 'تاییدشده' : 'approved'} · {summary.pendingCount}{' '}
+              {lang === 'fa' ? 'در انتظار' : 'pending'}
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111622] border border-slate-800 rounded-2xl p-4 min-w-0">
         <div className="relative flex-1 min-w-[200px] max-w-md">
           <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3 pointer-events-none" />
@@ -132,6 +176,8 @@ export const AdminPaymentsTab: React.FC<AdminPaymentsTabProps> = ({
           {payments.map((pay) => {
             const isPending = pay.status === 'pending';
             const isApproved = pay.status === 'approved';
+            const payIrr = pay.amountIrr ?? pay.amountToman * 10;
+            const payTry = pay.amountTry ?? Number((pay.amountUsd * 34.5).toFixed(2));
             return (
               <div
                 key={pay.id}
@@ -146,6 +192,11 @@ export const AdminPaymentsTab: React.FC<AdminPaymentsTabProps> = ({
                       <span dir="ltr" className="px-2 py-0.5 rounded bg-[#090C12] border border-slate-700 text-slate-200 font-mono text-[11px]">
                         {lang === 'fa' ? 'سفارش:' : 'Order:'} {pay.orderNumber}
                       </span>
+                      {pay.currencyCode && (
+                        <span dir="ltr" className="px-2 py-0.5 rounded bg-slate-900 border border-[#F7C300]/40 text-[#F7C300] font-mono text-[10px] font-bold">
+                          {pay.currencyCode}
+                        </span>
+                      )}
                       <span
                         className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold ${
                           isApproved
@@ -176,13 +227,15 @@ export const AdminPaymentsTab: React.FC<AdminPaymentsTabProps> = ({
                     </div>
                   </div>
 
-                  <div className="text-end shrink-0">
-                    <div className="text-sm sm:text-base font-black text-[#F7C300] font-mono">
-                      {pay.amountToman.toLocaleString(lang === 'fa' ? 'fa-IR' : 'en-US')}{' '}
-                      {lang === 'fa' ? 'تومان' : 'Toman'}
+                  <div className="text-end shrink-0 space-y-0.5">
+                    <div className="text-sm sm:text-base font-black text-[#F7C300] font-mono tabular-nums">
+                      {formatCurrencyAmount(pay.amountToman, 'IRT', lang)}
                     </div>
-                    <div dir="ltr" className="text-[11px] font-mono text-slate-400">
-                      ${pay.amountUsd.toFixed(2)} ·{' '}
+                    <div dir="ltr" className="text-[11px] font-mono text-slate-400 tabular-nums">
+                      {formatCurrencyAmount(payIrr, 'IRR', lang)} · ${pay.amountUsd.toFixed(2)} · ₺
+                      {payTry.toFixed(2)}
+                    </div>
+                    <div dir="ltr" className="text-[10px] font-mono text-slate-500">
                       {pay.createdAt ? new Date(pay.createdAt).toLocaleString(lang === 'fa' ? 'fa-IR' : 'en-GB') : ''}
                     </div>
                   </div>

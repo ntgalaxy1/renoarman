@@ -277,6 +277,7 @@ function formatAdminPartRow(array $row): array
 
     $models = splitCsvColumn(isset($row['renault_model']) ? (string) $row['renault_model'] : null);
     $priceToman = $row['price_toman'] !== null ? (int) $row['price_toman'] : null;
+    $priceTry = isset($row['price_try']) && $row['price_try'] !== null ? (float) $row['price_try'] : null;
     $img = !empty($row['image_path']) ? (string) $row['image_path'] : null;
     $descFa = (string) ($row['description_fa'] ?? '');
     $descTr = (string) ($row['description_tr'] ?? '');
@@ -326,6 +327,7 @@ function formatAdminPartRow(array $row): array
         'price' => (float) $row['price'],
         'price_usd' => (float) $row['price'],
         'price_toman' => $priceToman,
+        'price_try' => $priceTry,
         'is_call_for_price' => (int) ($row['is_call_for_price'] ?? 0) === 1,
         'call_for_price' => (int) ($row['is_call_for_price'] ?? 0) === 1,
         'stock_qty' => $stockQty,
@@ -415,6 +417,20 @@ function validateAdminCreatePartPayload(array $input, string $lang): array
         }
     }
 
+    $rawPriceTry = $input['price_try'] ?? null;
+    $priceTry = null;
+    if ($rawPriceTry !== null && $rawPriceTry !== '') {
+        $priceTry = parseNonNegativeDecimal($rawPriceTry);
+        if ($priceTry === null) {
+            $fieldErrors['price_try'] = trMsg(
+                $lang,
+                'قیمت لیر ترکیه باید عدد غیرمنفی معتبر باشد.',
+                'TL fiyatı geçerli ve negatif olmayan bir sayı olmalıdır.',
+                'price_try must be a non-negative decimal amount.'
+            );
+        }
+    }
+
     $stockQty = parseNonNegativeInt($input['stock_qty'] ?? ($input['stock'] ?? ($input['stock_count'] ?? null)), 1000000);
     if ($stockQty === null) {
         $fieldErrors['stock_qty'] = trMsg(
@@ -487,6 +503,7 @@ function validateAdminCreatePartPayload(array $input, string $lang): array
             'specs_json' => normalizeSpecsJsonInput($input['specs'] ?? ($input['specs_json'] ?? [])),
             'price' => $price,
             'price_toman' => $priceToman,
+            'price_try' => $priceTry,
             'is_call_for_price' => $isCallForPrice,
             'stock_qty' => $stockQty,
             'featured_priority' => $featuredPriority,

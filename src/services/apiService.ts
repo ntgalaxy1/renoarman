@@ -8,6 +8,8 @@ import {
   CatalogPageResult,
   CategoryRecord,
   CheckoutSubmissionInput,
+  CurrencyCode,
+  CurrencyRates,
   CustomerAccount,
   CustomerOrder,
   DeliveryMethod,
@@ -17,6 +19,7 @@ import {
   OrderStatus,
   PaginatedCatalogQuery,
   PartCategoryId,
+  PartPriceHistoryRecord,
   PaymentLedgerMethod,
   PaymentMethod,
   PaymentRecord,
@@ -33,7 +36,6 @@ import {
 } from '../types/store';
 import { RENAULT_SPARE_PARTS } from '../data/renaultParts';
 import {
-  calculateCartTotals,
   deleteSparePartById,
   filterSpareParts,
   normalizeLocalizedDigits,
@@ -55,12 +57,20 @@ import {
   applyBulkPricingRule,
   DEFAULT_CATEGORIES,
   DEFAULT_TOMAN_RATE,
+  DEFAULT_TRY_RATE,
   DEFAULT_VEHICLES,
   sanitizeCategorySlug,
   sanitizeVehicleSlug,
   validateAdminPasswordChange,
   validateTrackingCode,
 } from '../utils/adminLogic';
+import {
+  calculateTriCurrencyTotals,
+  DEFAULT_CURRENCY_RATES,
+  isValidCurrencyCode,
+  resolvePartPrices,
+  sanitizeCurrencyRates,
+} from '../utils/currencyLogic';
 import {
   convertImageFileToWebpDataUrl,
   generateDarkStudioWebpDataUrl,
@@ -98,175 +108,9 @@ const FALLBACK_STORAGE_KEYS = {
   VEHICLES: 'renoarman_vehicles_v1',
   PAYMENTS: 'renoarman_payments_v1',
   LOGS: 'renoarman_admin_logs_v1',
+  CURRENCY_RATES: 'renoarman_currency_rates_v1',
+  PRICE_HISTORY: 'renoarman_price_history_v1',
 };
-
-const SEED_ACCOUNTS: CustomerAccount[] = [
-  {
-    id: '101',
-    fullName: 'امیر کریمی',
-    mobileNumber: '09124851120',
-    fullAddress: 'تهران، سعادت‌آباد، بلوار دریا، پلاک ۳۴، واحد ۶',
-    email: 'amir.karimi@renoarman.com',
-    role: 'customer',
-    createdAt: '2026-11-15T09:12:00.000Z',
-  },
-  {
-    id: '102',
-    fullName: 'مریم رضایی',
-    mobileNumber: '09126782240',
-    fullAddress: 'اصفهان، خیابان چهارباغ بالا، مجتمع پارسیان، واحد ۱۲',
-    email: 'maryam.rezaei@example.com',
-    role: 'customer',
-    createdAt: '2026-11-22T14:40:00.000Z',
-  },
-  {
-    id: '103',
-    fullName: 'Emre Yılmaz',
-    mobileNumber: '+905324418890',
-    fullAddress: 'Kadıköy, Bağdat Caddesi No: 148, İstanbul',
-    email: 'emre.yilmaz@example.com',
-    role: 'customer',
-    createdAt: '2026-11-26T11:05:00.000Z',
-  },
-];
-
-const SEED_ORDERS: CustomerOrder[] = [
-  {
-    orderDbId: 1001,
-    orderId: 'RNP-842190',
-    customerEmail: 'amir.karimi@renoarman.com',
-    customerName: 'امیر کریمی',
-    customerMobile: '09124851120',
-    deliveryAddress: 'تهران، سعادت‌آباد، بلوار دریا، پلاک ۳۴، واحد ۶',
-    deliveryMethod: 'standard',
-    paymentMethod: 'online',
-    trackingCode: 'TPX-88412903',
-    items: [
-      {
-        partId: 'ren-130c17529r',
-        oemCode: '130C17529R',
-        title: {
-          fa: 'کیت کامل تسمه تایم و واترپمپ اصلی رنو',
-          tr: 'Orijinal Renault Triger Kayışı ve Devirdaim Pompası Seti',
-          en: 'Genuine Renault OEM Timing Belt & Water Pump Kit',
-        },
-        unitPriceUsd: 138,
-        quantity: 1,
-      },
-    ],
-    subtotalUsd: 138,
-    shippingUsd: 12,
-    totalUsd: 150,
-    createdAt: '2026-11-28T10:25:00.000Z',
-    updatedAt: '2026-11-28T10:25:00.000Z',
-    status: 'preparing',
-  },
-  {
-    orderDbId: 1002,
-    orderId: 'RNP-842215',
-    customerEmail: 'maryam.rezaei@example.com',
-    customerName: 'مریم رضایی',
-    customerMobile: '09126782240',
-    deliveryAddress: 'اصفهان، خیابان چهارباغ بالا، مجتمع پارسیان، واحد ۱۲',
-    deliveryMethod: 'express',
-    paymentMethod: 'bank_transfer',
-    trackingCode: '',
-    items: [
-      {
-        partId: 'ren-402063149r',
-        oemCode: '402063149R',
-        title: {
-          fa: 'دیسک ترمز جلو خنک‌شونده اصلی ال۹۰ و ساندرو',
-          tr: 'Orijinal L90 & Sandero Ön Fren Diski',
-          en: 'Genuine L90 & Sandero Ventilated Front Brake Disc',
-        },
-        unitPriceUsd: 64,
-        quantity: 2,
-      },
-    ],
-    subtotalUsd: 128,
-    shippingUsd: 18,
-    totalUsd: 146,
-    createdAt: '2026-11-30T08:15:00.000Z',
-    updatedAt: '2026-11-30T08:15:00.000Z',
-    status: 'pending',
-  },
-];
-
-const SEED_PAYMENTS: PaymentRecord[] = [
-  {
-    id: 501,
-    orderId: 1002,
-    orderNumber: 'RNP-842215',
-    orderStatus: 'pending',
-    userId: 102,
-    referenceCode: 'PAY-20261130-881240',
-    trackingCode: 'CARD-99412855',
-    amountToman: 9490000,
-    amountUsd: 146,
-    paymentMethod: 'card_to_card',
-    receiptUrl: null,
-    payerName: 'مریم رضایی',
-    payerMobile: '09126782240',
-    payerEmail: 'maryam.rezaei@example.com',
-    status: 'pending',
-    verifiedBy: null,
-    verifiedAt: null,
-    notes: 'واریز کارت به کارت - در انتظار تایید مدیریت',
-    createdAt: '2026-11-30T08:20:00.000Z',
-  },
-  {
-    id: 500,
-    orderId: 1001,
-    orderNumber: 'RNP-842190',
-    orderStatus: 'preparing',
-    userId: 101,
-    referenceCode: 'PAY-20261128-731905',
-    trackingCode: 'SHP-44109822',
-    amountToman: 9750000,
-    amountUsd: 150,
-    paymentMethod: 'online_gateway',
-    receiptUrl: null,
-    payerName: 'امیر کریمی',
-    payerMobile: '09124851120',
-    payerEmail: 'amir.karimi@renoarman.com',
-    status: 'approved',
-    verifiedBy: 'admin@renoarman.com',
-    verifiedAt: '2026-11-28T10:30:00.000Z',
-    notes: 'تراکنش درگاه شاپرک تایید شد',
-    createdAt: '2026-11-28T10:26:00.000Z',
-  },
-];
-
-const SEED_LOGS: AdminLogRecord[] = [
-  {
-    id: 1,
-    adminEmail: 'admin@renoarman.com',
-    action: 'payment_approved',
-    entityType: 'payment',
-    entityId: '500',
-    summary: 'Payment PAY-20261128-731905 approved -> Order RNP-842190 confirmed',
-    ipAddress: '127.0.0.1',
-    createdAt: '2026-11-28T10:30:00.000Z',
-  },
-];
-
-const SEED_SUPPLIERS: SupplierInquiryRecord[] = [
-  {
-    dbId: 1,
-    id: 'sup-seed-1',
-    referenceCode: 'SUP-734120',
-    companyName: 'بازرگانی قطعات اصلی پارس رنو',
-    contactPerson: 'حسین رضایی',
-    mobileNumber: '09123344556',
-    email: 'import@renoarman.com',
-    city: 'تهران',
-    partCategories: ['engine', 'brakes', 'suspension'],
-    notes: 'واردکننده مستقیم قطعات اصلی رنو مگان، تالیسمان و کولئوس از فرانسه',
-    submittedAt: '2026-11-29T14:10:00.000Z',
-    status: 'pending',
-  },
-];
 
 export function setAuthToken(token: string | null): void {
   memoryAuthToken = token;
@@ -339,6 +183,8 @@ let memoryFallbackCategories: CategoryRecord[] | null = null;
 let memoryFallbackVehicles: VehicleRecord[] | null = null;
 let memoryFallbackPayments: PaymentRecord[] | null = null;
 let memoryFallbackLogs: AdminLogRecord[] | null = null;
+let memoryFallbackCurrencyRates: CurrencyRates | null = null;
+let memoryFallbackPriceHistory: PartPriceHistoryRecord[] | null = null;
 const memoryUserPasswordUpdatedAt = new Map<string, string>();
 const PREVIEW_UPLOADS_STORAGE_KEY = 'renoarman_preview_uploads_v1';
 const MAX_STORED_PREVIEW_UPLOADS = 24;
@@ -410,7 +256,7 @@ function readLocalAccounts(): CustomerAccount[] {
     const raw = localStorage.getItem(FALLBACK_STORAGE_KEYS.ACCOUNTS);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
         memoryFallbackAccounts = parsed;
         return parsed;
       }
@@ -418,9 +264,7 @@ function readLocalAccounts(): CustomerAccount[] {
   } catch {
     // fallback to in-memory mirror when localStorage is unavailable
   }
-  return memoryFallbackAccounts && memoryFallbackAccounts.length > 0
-    ? [...memoryFallbackAccounts]
-    : [...SEED_ACCOUNTS];
+  return memoryFallbackAccounts ? [...memoryFallbackAccounts] : [];
 }
 
 function writeLocalAccounts(accounts: CustomerAccount[]): void {
@@ -445,7 +289,7 @@ function readLocalOrders(): CustomerOrder[] {
   } catch {
     // fallback to in-memory mirror when localStorage is unavailable
   }
-  return memoryFallbackOrders ? [...memoryFallbackOrders] : [...SEED_ORDERS];
+  return memoryFallbackOrders ? [...memoryFallbackOrders] : [];
 }
 
 function writeLocalOrders(orders: CustomerOrder[]): void {
@@ -514,7 +358,7 @@ function readLocalSuppliers(): SupplierInquiryRecord[] {
   } catch {
     // fallback to in-memory mirror when localStorage is unavailable
   }
-  return memoryFallbackSuppliers ? [...memoryFallbackSuppliers] : [...SEED_SUPPLIERS];
+  return memoryFallbackSuppliers ? [...memoryFallbackSuppliers] : [];
 }
 
 function writeLocalSuppliers(list: SupplierInquiryRecord[]): void {
@@ -585,7 +429,7 @@ function readLocalPayments(): PaymentRecord[] {
     const raw = localStorage.getItem(FALLBACK_STORAGE_KEYS.PAYMENTS);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
         memoryFallbackPayments = parsed;
         return parsed;
       }
@@ -593,9 +437,7 @@ function readLocalPayments(): PaymentRecord[] {
   } catch {
     // fallback
   }
-  return memoryFallbackPayments && memoryFallbackPayments.length > 0
-    ? [...memoryFallbackPayments]
-    : [...SEED_PAYMENTS];
+  return memoryFallbackPayments ? [...memoryFallbackPayments] : [];
 }
 
 function writeLocalPayments(list: PaymentRecord[]): void {
@@ -620,7 +462,68 @@ function readLocalLogs(): AdminLogRecord[] {
   } catch {
     // fallback
   }
-  return memoryFallbackLogs ? [...memoryFallbackLogs] : [...SEED_LOGS];
+  return memoryFallbackLogs ? [...memoryFallbackLogs] : [];
+}
+
+function readLocalCurrencyRates(): CurrencyRates {
+  try {
+    const raw = localStorage.getItem(FALLBACK_STORAGE_KEYS.CURRENCY_RATES);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<CurrencyRates>;
+      const clean = sanitizeCurrencyRates(parsed);
+      memoryFallbackCurrencyRates = clean;
+      return clean;
+    }
+  } catch {
+    // fallback
+  }
+  return memoryFallbackCurrencyRates ? sanitizeCurrencyRates(memoryFallbackCurrencyRates) : DEFAULT_CURRENCY_RATES;
+}
+
+function writeLocalCurrencyRates(rates: CurrencyRates): CurrencyRates {
+  const clean = sanitizeCurrencyRates(rates);
+  memoryFallbackCurrencyRates = clean;
+  try {
+    localStorage.setItem(FALLBACK_STORAGE_KEYS.CURRENCY_RATES, JSON.stringify(clean));
+  } catch {
+    // ignore
+  }
+  return clean;
+}
+
+function readLocalPriceHistory(): PartPriceHistoryRecord[] {
+  try {
+    const raw = localStorage.getItem(FALLBACK_STORAGE_KEYS.PRICE_HISTORY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        memoryFallbackPriceHistory = parsed;
+        return parsed;
+      }
+    }
+  } catch {
+    // fallback
+  }
+  return memoryFallbackPriceHistory ? [...memoryFallbackPriceHistory] : [];
+}
+
+function appendLocalPriceHistory(
+  entry: Omit<PartPriceHistoryRecord, 'id' | 'createdAt'>
+): void {
+  const existing = readLocalPriceHistory();
+  const nextId = existing.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+  const record: PartPriceHistoryRecord = {
+    ...entry,
+    id: nextId,
+    createdAt: new Date().toISOString(),
+  };
+  const next = [record, ...existing].slice(0, 300);
+  memoryFallbackPriceHistory = next;
+  try {
+    localStorage.setItem(FALLBACK_STORAGE_KEYS.PRICE_HISTORY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
 }
 
 function appendLocalAdminLog(action: string, entityType: string, entityId: string, summary: string, adminEmail = 'admin@renoarman.com'): void {
@@ -633,7 +536,7 @@ function appendLocalAdminLog(action: string, entityType: string, entityId: strin
     entityType,
     entityId,
     summary,
-    ipAddress: 'local-preview',
+    ipAddress: 'local',
     createdAt: new Date().toISOString(),
   };
   const next = [entry, ...existing].slice(0, 200);
@@ -656,7 +559,6 @@ export interface ApiAuthResponse {
 export interface ApiMessageResponse {
   ok: boolean;
   message?: string;
-  previewResetToken?: string;
   error?: string;
 }
 
@@ -692,6 +594,14 @@ export interface BackendOrderLineRow {
   title?: Partial<LocalizedText> | string;
   unit_price?: number;
   unitPriceUsd?: number;
+  unit_price_irt?: number;
+  unitPriceIrt?: number;
+  unit_price_try?: number;
+  unitPriceTry?: number;
+  line_total_irt?: number;
+  lineTotalIrt?: number;
+  line_total_try?: number;
+  lineTotalTry?: number;
   quantity?: number;
 }
 
@@ -713,6 +623,12 @@ export interface BackendOrderRow {
   paymentMethod?: string;
   tracking_code?: string;
   trackingCode?: string;
+  currency_code?: string;
+  currencyCode?: string;
+  exchange_rate_irt?: number;
+  exchangeRateIrt?: number;
+  exchange_rate_try?: number;
+  exchangeRateTry?: number;
   items?: BackendOrderLineRow[];
   subtotal?: number;
   subtotalUsd?: number;
@@ -720,6 +636,16 @@ export interface BackendOrderRow {
   shippingUsd?: number;
   total_amount?: number;
   totalUsd?: number;
+  subtotal_irt?: number;
+  subtotalIrt?: number;
+  shipping_irt?: number;
+  shippingIrt?: number;
+  total_irt?: number;
+  totalIrt?: number;
+  total_irr?: number;
+  totalIrr?: number;
+  total_try?: number;
+  totalTry?: number;
   created_at?: string;
   createdAt?: string;
   updated_at?: string;
@@ -779,15 +705,39 @@ export function normalizeBackendOrder(raw: BackendOrderRow): CustomerOrder {
   const rawStatus = String(raw.status ?? 'confirmed').toLowerCase();
   const status: OrderStatus = validateAdminOrderStatus(rawStatus) ? rawStatus : 'confirmed';
 
+  const rawCurrency = String(raw.currency_code ?? raw.currencyCode ?? 'IRT').toUpperCase();
+  const currencyCode: CurrencyCode = isValidCurrencyCode(rawCurrency) ? rawCurrency : 'IRT';
+  const exchangeRateIrt = Number(raw.exchange_rate_irt ?? raw.exchangeRateIrt ?? DEFAULT_TOMAN_RATE) || DEFAULT_TOMAN_RATE;
+  const exchangeRateTry = Number(raw.exchange_rate_try ?? raw.exchangeRateTry ?? DEFAULT_TRY_RATE) || DEFAULT_TRY_RATE;
+
   const items = Array.isArray(raw.items)
-    ? raw.items.map((line) => ({
-        partId: String(line.part_id ?? line.partId ?? ''),
-        oemCode: String(line.oem_code ?? line.oemCode ?? ''),
-        title: toLocalizedText(line.title, 'fa'),
-        unitPriceUsd: Number(line.unit_price ?? line.unitPriceUsd ?? 0) || 0,
-        quantity: Math.max(1, Math.floor(Number(line.quantity ?? 1) || 1)),
-      }))
+    ? raw.items.map((line) => {
+        const unitUsd = Number(line.unit_price ?? line.unitPriceUsd ?? 0) || 0;
+        const qty = Math.max(1, Math.floor(Number(line.quantity ?? 1) || 1));
+        const unitIrt = Number(line.unit_price_irt ?? line.unitPriceIrt ?? Math.round(unitUsd * exchangeRateIrt)) || 0;
+        const unitTry = Number(line.unit_price_try ?? line.unitPriceTry ?? Number((unitUsd * exchangeRateTry).toFixed(2))) || 0;
+        return {
+          partId: String(line.part_id ?? line.partId ?? ''),
+          oemCode: String(line.oem_code ?? line.oemCode ?? ''),
+          title: toLocalizedText(line.title, 'fa'),
+          unitPriceUsd: unitUsd,
+          unitPriceIrt: unitIrt,
+          unitPriceTry: unitTry,
+          lineTotalIrt: Number(line.line_total_irt ?? line.lineTotalIrt ?? unitIrt * qty) || 0,
+          lineTotalTry: Number(line.line_total_try ?? line.lineTotalTry ?? Number((unitTry * qty).toFixed(2))) || 0,
+          quantity: qty,
+        };
+      })
     : [];
+
+  const subtotalUsd = Number(raw.subtotal ?? raw.subtotalUsd ?? 0) || 0;
+  const shippingUsd = Number(raw.shipping ?? raw.shippingUsd ?? 0) || 0;
+  const totalUsd = Number(raw.total_amount ?? raw.totalUsd ?? 0) || 0;
+  const subtotalIrt = Number(raw.subtotal_irt ?? raw.subtotalIrt ?? Math.round(subtotalUsd * exchangeRateIrt)) || 0;
+  const shippingIrt = Number(raw.shipping_irt ?? raw.shippingIrt ?? Math.round(shippingUsd * exchangeRateIrt)) || 0;
+  const totalIrt = Number(raw.total_irt ?? raw.totalIrt ?? Math.round(totalUsd * exchangeRateIrt)) || 0;
+  const totalIrr = Number(raw.total_irr ?? raw.totalIrr ?? totalIrt * 10) || 0;
+  const totalTry = Number(raw.total_try ?? raw.totalTry ?? Number((totalUsd * exchangeRateTry).toFixed(2))) || 0;
 
   return {
     orderDbId: typeof raw.order_id === 'number' ? raw.order_id : undefined,
@@ -799,10 +749,18 @@ export function normalizeBackendOrder(raw: BackendOrderRow): CustomerOrder {
     deliveryMethod,
     paymentMethod,
     trackingCode: String(raw.tracking_code ?? raw.trackingCode ?? '').trim(),
+    currencyCode,
+    exchangeRateIrt,
+    exchangeRateTry,
     items,
-    subtotalUsd: Number(raw.subtotal ?? raw.subtotalUsd ?? 0) || 0,
-    shippingUsd: Number(raw.shipping ?? raw.shippingUsd ?? 0) || 0,
-    totalUsd: Number(raw.total_amount ?? raw.totalUsd ?? 0) || 0,
+    subtotalUsd,
+    shippingUsd,
+    totalUsd,
+    subtotalIrt,
+    shippingIrt,
+    totalIrt,
+    totalIrr,
+    totalTry,
     createdAt: String(raw.created_at ?? raw.createdAt ?? new Date().toISOString()),
     updatedAt: raw.updated_at || raw.updatedAt ? String(raw.updated_at ?? raw.updatedAt) : undefined,
     status,
@@ -902,6 +860,8 @@ export interface BackendPartRow {
   priceUsd?: number;
   price_toman?: number | null;
   priceToman?: number | null;
+  price_try?: number | null;
+  priceTry?: number | null;
   is_call_for_price?: boolean | number;
   call_for_price?: boolean | number;
   callForPrice?: boolean;
@@ -1044,6 +1004,7 @@ export function normalizeBackendPart(raw: BackendPartRow, activeLang: Language):
 
   const rawPriceUsd = raw.price_usd ?? raw.priceUsd ?? raw.price ?? 0;
   const rawPriceToman = raw.price_toman ?? raw.priceToman;
+  const rawPriceTry = raw.price_try ?? raw.priceTry;
   const rawStock = raw.stock_qty ?? raw.stock_count ?? raw.stockCount ?? 0;
 
   const parsedDbId =
@@ -1129,6 +1090,12 @@ export function normalizeBackendPart(raw: BackendPartRow, activeLang: Language):
       rawPriceToman !== undefined &&
       Number.isFinite(Number(rawPriceToman))
         ? Number(rawPriceToman)
+        : undefined,
+    priceTry:
+      rawPriceTry !== null &&
+      rawPriceTry !== undefined &&
+      Number.isFinite(Number(rawPriceTry))
+        ? Number(rawPriceTry)
         : undefined,
     callForPrice: Boolean(raw.is_call_for_price ?? raw.call_for_price ?? raw.callForPrice ?? false),
     stockCount: Math.max(0, Math.floor(Number(rawStock) || 0)),
@@ -1513,7 +1480,6 @@ export const apiService = {
       return {
         ok: res.ok === true || res.success === true,
         message: res.message,
-        previewResetToken: res.previewResetToken,
         error: res.error,
       };
     }
@@ -1527,36 +1493,25 @@ export const apiService = {
         ? 'Bu e-posta adresiyle kayıtlı bir hesap varsa, 15 dakika geçerli şifre sıfırlama kodu e-posta adresinize gönderildi.'
         : 'If an account exists for this email address, a time-limited password reset token (valid for 15 minutes) has been sent.';
 
-    if (!user) {
-      return {
-        ok: true,
-        message: uniformMsg,
-      };
-    }
-
-    const bytes = new Uint8Array(8);
-    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-      crypto.getRandomValues(bytes);
-    } else {
-      for (let i = 0; i < bytes.length; i += 1) {
-        bytes[i] = Math.floor(Math.random() * 256);
+    if (user) {
+      const bytes = new Uint8Array(8);
+      if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        crypto.getRandomValues(bytes);
+      } else {
+        for (let i = 0; i < bytes.length; i += 1) {
+          bytes[i] = Math.floor(Math.random() * 256);
+        }
       }
+      const code = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      pendingResetTokens.set(normalizedEmail, {
+        code,
+        expiresAt: Date.now() + 15 * 60 * 1000,
+      });
     }
-    const code = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    pendingResetTokens.set(normalizedEmail, {
-      code,
-      expiresAt: Date.now() + 15 * 60 * 1000,
-    });
 
     return {
       ok: true,
-      previewResetToken: code,
-      message:
-        lang === 'fa'
-          ? `${uniformMsg} (کد پیش‌نمایش: ${code})`
-          : lang === 'tr'
-          ? `${uniformMsg} (Önizleme Kodu: ${code})`
-          : `${uniformMsg} (Preview Token: ${code})`,
+      message: uniformMsg,
     };
   },
 
@@ -1744,12 +1699,20 @@ export const apiService = {
             contactMobile: normalizeLocalizedDigits(user.mobileNumber.trim()),
             deliveryMethod: 'standard',
             paymentMethod: 'online',
+            currencyCode: lang === 'fa' ? 'IRT' : lang === 'tr' ? 'TRY' : 'USD',
           }
         : {
             deliveryAddress: checkoutOrAddress.deliveryAddress.trim(),
             contactMobile: normalizeLocalizedDigits(checkoutOrAddress.contactMobile.trim()),
             deliveryMethod: checkoutOrAddress.deliveryMethod,
             paymentMethod: checkoutOrAddress.paymentMethod,
+            currencyCode: isValidCurrencyCode(checkoutOrAddress.currencyCode)
+              ? checkoutOrAddress.currencyCode
+              : lang === 'fa'
+              ? 'IRT'
+              : lang === 'tr'
+              ? 'TRY'
+              : 'USD',
           };
 
     const validation = validateCheckoutInput(checkout, cart.length, lang);
@@ -1773,6 +1736,7 @@ export const apiService = {
           contact_mobile: checkout.contactMobile,
           delivery_method: checkout.deliveryMethod,
           payment_method: checkout.paymentMethod,
+          currency_code: checkout.currencyCode || 'IRT',
           items: cart.map((item) => ({
             part_id: item.partId,
             quantity: item.quantity,
@@ -1789,8 +1753,16 @@ export const apiService = {
     }
 
     const catalog = readStoredCatalog();
-    const totals = calculateCartTotals(cart, catalog, checkout.deliveryMethod);
-    if (totals.detailedItems.length === 0) {
+    const rates = readLocalCurrencyRates();
+    const detailed = cart
+      .map((item) => {
+        const part = catalog.find((p) => p.id === item.partId);
+        if (!part || item.quantity <= 0) return null;
+        return { part, quantity: item.quantity };
+      })
+      .filter((x): x is { part: SparePart; quantity: number } => x !== null);
+
+    if (detailed.length === 0) {
       return {
         ok: false,
         error:
@@ -1802,6 +1774,22 @@ export const apiService = {
       };
     }
 
+    const callOnly = detailed.find((line) => line.part.callForPrice);
+    if (callOnly) {
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? `قطعه ${callOnly.part.oemCode} نیاز به استعلام قیمت لحظه‌ای دارد و ثبت آنلاین مستقیم ندارد.`
+            : lang === 'tr'
+            ? `${callOnly.part.oemCode} kodlu parça anlık fiyat teklifi gerektirir.`
+            : `Part ${callOnly.part.oemCode} requires a live price quote before checkout.`,
+      };
+    }
+
+    const triTotals = calculateTriCurrencyTotals(detailed, checkout.deliveryMethod, rates);
+    const activeCurrency: CurrencyCode = checkout.currencyCode || 'IRT';
+
     const newOrder: CustomerOrder = {
       orderId: `RNP-${Math.floor(100000 + Math.random() * 900000)}`,
       customerEmail: user.email,
@@ -1810,26 +1798,44 @@ export const apiService = {
       deliveryAddress: checkout.deliveryAddress,
       deliveryMethod: checkout.deliveryMethod,
       paymentMethod: checkout.paymentMethod,
-      items: totals.detailedItems.map(({ part, quantity }) => ({
-        partId: part.id,
-        oemCode: part.oemCode,
-        title: part.name,
-        unitPriceUsd: part.priceUsd,
-        quantity,
-      })),
-      subtotalUsd: totals.subtotalUsd,
-      shippingUsd: totals.shippingUsd,
-      totalUsd: totals.totalUsd,
+      currencyCode: activeCurrency,
+      exchangeRateIrt: rates.usdToIrt,
+      exchangeRateTry: rates.usdToTry,
+      items: detailed.map(({ part, quantity }) => {
+        const resolved = resolvePartPrices(part, rates);
+        return {
+          partId: part.id,
+          oemCode: part.oemCode,
+          title: part.name,
+          unitPriceUsd: resolved.usd,
+          unitPriceIrt: resolved.irt,
+          unitPriceTry: resolved.tryAmount,
+          lineTotalIrt: resolved.irt * quantity,
+          lineTotalTry: Number((resolved.tryAmount * quantity).toFixed(2)),
+          quantity,
+        };
+      }),
+      subtotalUsd: triTotals.subtotalUsd,
+      shippingUsd: triTotals.shippingUsd,
+      totalUsd: triTotals.totalUsd,
+      subtotalIrt: triTotals.subtotalIrt,
+      shippingIrt: triTotals.shippingIrt,
+      totalIrt: triTotals.totalIrt,
+      totalIrr: triTotals.totalIrr,
+      totalTry: triTotals.totalTry,
       createdAt: new Date().toISOString(),
       status: 'confirmed',
     };
 
     const existing = readLocalOrders();
     const orderDbId = existing.reduce((m, o) => Math.max(m, o.orderDbId ?? 1000), 1000) + 1;
-    const savedOrder: CustomerOrder = { ...newOrder, orderDbId, status: checkout.paymentMethod === 'online' ? 'paid' : 'pending' };
+    const savedOrder: CustomerOrder = {
+      ...newOrder,
+      orderDbId,
+      status: checkout.paymentMethod === 'online' ? 'paid' : 'pending',
+    };
     writeLocalOrders([savedOrder, ...existing]);
 
-    // Mirror to preview payments ledger
     const existingPays = readLocalPayments();
     const nextPayId = existingPays.reduce((m, p) => Math.max(m, p.id), 500) + 1;
     const newPayment: PaymentRecord = {
@@ -1839,8 +1845,11 @@ export const apiService = {
       orderStatus: savedOrder.status,
       referenceCode: `PAY-${Date.now().toString().slice(-6)}`,
       trackingCode: `TRK-${Math.floor(10000000 + Math.random() * 89999999)}`,
-      amountToman: Math.round(savedOrder.totalUsd * DEFAULT_TOMAN_RATE),
-      amountUsd: savedOrder.totalUsd,
+      currencyCode: activeCurrency,
+      amountToman: triTotals.totalIrt,
+      amountIrr: triTotals.totalIrr,
+      amountUsd: triTotals.totalUsd,
+      amountTry: triTotals.totalTry,
       paymentMethod:
         checkout.paymentMethod === 'bank_transfer'
           ? 'card_to_card'
@@ -2053,6 +2062,7 @@ export const apiService = {
         compatibleModels: part.compatibleModels,
         priceUsd: part.priceUsd,
         priceToman: part.priceToman,
+        priceTry: part.priceTry,
         stockCount: part.stockCount,
         imageUrl: part.imageUrl,
       },
@@ -2090,6 +2100,7 @@ export const apiService = {
           category: part.category,
           price: part.priceUsd,
           price_toman: part.priceToman ?? null,
+          price_try: part.priceTry ?? null,
           is_call_for_price: Boolean(part.callForPrice),
           stock_qty: Math.floor(part.stockCount),
           description_fa: part.shortDesc.fa.trim(),
@@ -2215,6 +2226,7 @@ export const apiService = {
         compatibleModels: part.compatibleModels,
         priceUsd: part.priceUsd,
         priceToman: part.priceToman,
+        priceTry: part.priceTry,
         stockCount: part.stockCount,
         imageUrl: part.imageUrl,
       },
@@ -2265,6 +2277,7 @@ export const apiService = {
           category: part.category,
           price: part.priceUsd,
           price_toman: part.priceToman ?? null,
+          price_try: part.priceTry ?? null,
           is_call_for_price: Boolean(part.callForPrice),
           stock_qty: Math.floor(part.stockCount),
           description_fa: part.shortDesc.fa.trim(),
@@ -2321,9 +2334,34 @@ export const apiService = {
       };
     }
 
+    const previousPart = existing.find((p) => p.id === part.id);
     const updatedPart: SparePart = { ...part, oemCode: cleanOem };
     const nextCatalog = upsertSparePart(existing, updatedPart);
     writeStoredCatalog(nextCatalog);
+    if (
+      previousPart &&
+      (previousPart.priceUsd !== updatedPart.priceUsd ||
+        previousPart.priceToman !== updatedPart.priceToman ||
+        previousPart.priceTry !== updatedPart.priceTry ||
+        Boolean(previousPart.callForPrice) !== Boolean(updatedPart.callForPrice))
+    ) {
+      appendLocalPriceHistory({
+        partId: updatedPart.dbId ?? 0,
+        oemCode: updatedPart.oemCode,
+        partName: updatedPart.name,
+        oldPriceUsd: previousPart.priceUsd,
+        newPriceUsd: updatedPart.priceUsd,
+        oldPriceToman: previousPart.priceToman ?? null,
+        newPriceToman: updatedPart.priceToman ?? null,
+        oldPriceTry: previousPart.priceTry ?? null,
+        newPriceTry: updatedPart.priceTry ?? null,
+        oldCallForPrice: Boolean(previousPart.callForPrice),
+        newCallForPrice: Boolean(updatedPart.callForPrice),
+        currencyContext: 'USD',
+        changeReason: 'admin_part_update',
+        changedBy: 'admin@renoarman.com',
+      });
+    }
     return {
       ok: true,
       part: updatedPart,
@@ -2342,7 +2380,13 @@ export const apiService = {
    */
   async adminPatchPartPricingAndStock(
     part: SparePart,
-    updates: { priceUsd?: number; priceToman?: number; stockCount?: number; callForPrice?: boolean },
+    updates: {
+      priceUsd?: number;
+      priceToman?: number;
+      priceTry?: number;
+      stockCount?: number;
+      callForPrice?: boolean;
+    },
     lang: Language
   ): Promise<{
     ok: boolean;
@@ -2354,6 +2398,7 @@ export const apiService = {
     if (
       (updates.priceUsd !== undefined && (!Number.isFinite(updates.priceUsd) || updates.priceUsd < 0)) ||
       (updates.priceToman !== undefined && (!Number.isFinite(updates.priceToman) || updates.priceToman < 0)) ||
+      (updates.priceTry !== undefined && (!Number.isFinite(updates.priceTry) || updates.priceTry < 0)) ||
       (updates.stockCount !== undefined &&
         (!Number.isFinite(updates.stockCount) || !Number.isInteger(updates.stockCount) || updates.stockCount < 0))
     ) {
@@ -2377,6 +2422,7 @@ export const apiService = {
       const payload: Record<string, unknown> = { id: numericId, lang };
       if (updates.priceUsd !== undefined) payload.price = updates.priceUsd;
       if (updates.priceToman !== undefined) payload.price_toman = Math.floor(updates.priceToman);
+      if (updates.priceTry !== undefined) payload.price_try = Number(updates.priceTry.toFixed(2));
       if (updates.stockCount !== undefined) payload.stock_qty = Math.floor(updates.stockCount);
       if (updates.callForPrice !== undefined) payload.is_call_for_price = updates.callForPrice;
 
@@ -2403,8 +2449,32 @@ export const apiService = {
 
     const nextCatalog = updatePartPricingAndStock(readStoredCatalog(), part.id, updates);
     writeStoredCatalog(nextCatalog);
-    appendLocalAdminLog('part_price_update', 'part', part.oemCode, `Updated inline price/stock for ${part.oemCode}`);
     const updatedPart = nextCatalog.find((p) => p.id === part.id);
+    if (
+      updatedPart &&
+      (part.priceUsd !== updatedPart.priceUsd ||
+        part.priceToman !== updatedPart.priceToman ||
+        part.priceTry !== updatedPart.priceTry ||
+        Boolean(part.callForPrice) !== Boolean(updatedPart.callForPrice))
+    ) {
+      appendLocalPriceHistory({
+        partId: updatedPart.dbId ?? 0,
+        oemCode: updatedPart.oemCode,
+        partName: updatedPart.name,
+        oldPriceUsd: part.priceUsd,
+        newPriceUsd: updatedPart.priceUsd,
+        oldPriceToman: part.priceToman ?? null,
+        newPriceToman: updatedPart.priceToman ?? null,
+        oldPriceTry: part.priceTry ?? null,
+        newPriceTry: updatedPart.priceTry ?? null,
+        oldCallForPrice: Boolean(part.callForPrice),
+        newCallForPrice: Boolean(updatedPart.callForPrice),
+        currencyContext: 'USD',
+        changeReason: 'admin_inline_price_update',
+        changedBy: 'admin@renoarman.com',
+      });
+    }
+    appendLocalAdminLog('part_price_update', 'part', part.oemCode, `Updated inline price/stock for ${part.oemCode}`);
     return { ok: true, part: updatedPart, catalog: nextCatalog };
   },
 
@@ -3919,6 +3989,13 @@ export const apiService = {
     rule: BulkPricingRule,
     lang: Language
   ): Promise<{ ok: boolean; affectedCount: number; catalog?: SparePart[]; message?: string; error?: string; unauthorized?: boolean }> {
+    const activeRates = readLocalCurrencyRates();
+    const resolvedRule: BulkPricingRule = {
+      ...rule,
+      tomanRate: rule.tomanRate ?? activeRates.usdToIrt,
+      tryRate: rule.tryRate ?? activeRates.usdToTry,
+    };
+
     if (API_CONFIG.USE_LIVE_API) {
       const { status, data } = await requestAdminJson<{
         ok?: boolean;
@@ -3930,12 +4007,13 @@ export const apiService = {
         method: 'POST',
         body: JSON.stringify({
           mode: 'rule',
-          category: rule.category === 'all' ? '' : rule.category,
-          renault_model: rule.model === 'all' ? '' : rule.model,
-          adjustment_type: rule.adjustmentType,
-          value: rule.value,
-          is_call_for_price: Boolean(rule.callForPrice),
-          toman_rate: rule.tomanRate ?? DEFAULT_TOMAN_RATE,
+          category: resolvedRule.category === 'all' ? '' : resolvedRule.category,
+          renault_model: resolvedRule.model === 'all' ? '' : resolvedRule.model,
+          adjustment_type: resolvedRule.adjustmentType,
+          value: resolvedRule.value,
+          is_call_for_price: Boolean(resolvedRule.callForPrice),
+          toman_rate: resolvedRule.tomanRate ?? DEFAULT_TOMAN_RATE,
+          try_rate: resolvedRule.tryRate ?? DEFAULT_TRY_RATE,
           lang,
         }),
       });
@@ -3953,13 +4031,45 @@ export const apiService = {
     }
 
     const current = readStoredCatalog();
-    const { updated, affectedCount } = applyBulkPricingRule(current, rule);
+    const { updated, affectedCount } = applyBulkPricingRule(current, resolvedRule);
     writeStoredCatalog(updated);
+    for (let i = 0; i < current.length; i += 1) {
+      const before = current[i];
+      const after = updated[i];
+      if (
+        before.priceUsd !== after.priceUsd ||
+        before.priceToman !== after.priceToman ||
+        before.priceTry !== after.priceTry ||
+        Boolean(before.callForPrice) !== Boolean(after.callForPrice)
+      ) {
+        appendLocalPriceHistory({
+          partId: after.dbId ?? 0,
+          oemCode: after.oemCode,
+          partName: after.name,
+          oldPriceUsd: before.priceUsd,
+          newPriceUsd: after.priceUsd,
+          oldPriceToman: before.priceToman ?? null,
+          newPriceToman: after.priceToman ?? null,
+          oldPriceTry: before.priceTry ?? null,
+          newPriceTry: after.priceTry ?? null,
+          oldCallForPrice: Boolean(before.callForPrice),
+          newCallForPrice: Boolean(after.callForPrice),
+          currencyContext:
+            resolvedRule.adjustmentType === 'fixed_toman'
+              ? 'IRT'
+              : resolvedRule.adjustmentType === 'fixed_try'
+              ? 'TRY'
+              : 'USD',
+          changeReason: `bulk_rule:${resolvedRule.adjustmentType}`,
+          changedBy: 'admin@renoarman.com',
+        });
+      }
+    }
     appendLocalAdminLog(
       'parts_bulk_price_rule',
       'part',
-      rule.category,
-      `Bulk pricing (${rule.adjustmentType}: ${rule.value}) updated ${affectedCount} parts`
+      resolvedRule.category,
+      `Bulk pricing (${resolvedRule.adjustmentType}: ${resolvedRule.value}) updated ${affectedCount} parts`
     );
     return {
       ok: true,
@@ -3974,13 +4084,270 @@ export const apiService = {
     };
   },
 
+  /**
+   * GET /api/currency/rates.php
+   */
+  async getCurrencyRates(lang: Language = 'fa'): Promise<CurrencyRates> {
+    if (API_CONFIG.USE_LIVE_API) {
+      try {
+        const res = await requestJson<{
+          ok?: boolean;
+          success?: boolean;
+          rates?: Record<string, unknown>;
+        }>(`/currency/rates.php?lang=${lang}`, { method: 'GET' });
+        if ((res.ok || res.success) && res.rates) {
+          const r = res.rates;
+          const noteObj = (r.pricing_note || {}) as Partial<LocalizedText>;
+          return writeLocalCurrencyRates({
+            baseCurrency: 'USD',
+            usdToIrt: Number(r.usd_to_irt ?? DEFAULT_TOMAN_RATE),
+            usdToIrr: Number(r.usd_to_irr ?? Number(r.usd_to_irt ?? DEFAULT_TOMAN_RATE) * 10),
+            usdToTry: Number(r.usd_to_try ?? DEFAULT_TRY_RATE),
+            irtToIrr: 10,
+            pricingNote: {
+              fa: String(noteObj.fa ?? DEFAULT_CURRENCY_RATES.pricingNote.fa),
+              tr: String(noteObj.tr ?? DEFAULT_CURRENCY_RATES.pricingNote.tr),
+              en: String(noteObj.en ?? DEFAULT_CURRENCY_RATES.pricingNote.en),
+            },
+            updatedBy: String(r.updated_by ?? 'system'),
+            updatedAt: String(r.updated_at ?? new Date().toISOString()),
+          });
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    return readLocalCurrencyRates();
+  },
+
+  /**
+   * POST /api/admin/currency/save.php
+   */
+  async adminSaveCurrencyRates(
+    payload: {
+      usdToIrt: number;
+      usdToTry: number;
+      pricingNote?: LocalizedText;
+    },
+    lang: Language
+  ): Promise<{ ok: boolean; rates?: CurrencyRates; message?: string; error?: string; unauthorized?: boolean }> {
+    if (!Number.isFinite(payload.usdToIrt) || payload.usdToIrt < 1000) {
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? 'نرخ تبدیل دلار به تومان باید عددی معتبر و بزرگ‌تر از ۱٬۰۰۰ باشد.'
+            : lang === 'tr'
+            ? 'USD → IRT kuru en az 1.000 olmalıdır.'
+            : 'USD to IRT exchange rate must be at least 1,000.',
+      };
+    }
+    if (!Number.isFinite(payload.usdToTry) || payload.usdToTry < 1) {
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? 'نرخ تبدیل دلار به لیر باید عددی معتبر و بزرگ‌تر از ۱ باشد.'
+            : lang === 'tr'
+            ? 'USD → TRY kuru en az 1 olmalıdır.'
+            : 'USD to TRY exchange rate must be at least 1.',
+      };
+    }
+
+    if (API_CONFIG.USE_LIVE_API) {
+      const { status, data } = await requestAdminJson<{
+        ok?: boolean;
+        success?: boolean;
+        rates?: Record<string, unknown>;
+        message?: string;
+        error?: string;
+      }>('/admin/currency/save.php', {
+        method: 'POST',
+        body: JSON.stringify({
+          usd_to_irt: Math.round(payload.usdToIrt),
+          usd_to_try: Number(payload.usdToTry.toFixed(4)),
+          pricing_note_fa: payload.pricingNote?.fa || '',
+          pricing_note_tr: payload.pricingNote?.tr || '',
+          pricing_note_en: payload.pricingNote?.en || '',
+          lang,
+        }),
+      });
+      if (status === 401 || status === 403) {
+        return { ok: false, error: data.error, unauthorized: true };
+      }
+      const ok = data.ok === true || data.success === true;
+      if (ok && data.rates) {
+        const r = data.rates;
+        const noteObj = (r.pricing_note || {}) as Partial<LocalizedText>;
+        const saved = writeLocalCurrencyRates({
+          baseCurrency: 'USD',
+          usdToIrt: Number(r.usd_to_irt ?? payload.usdToIrt),
+          usdToIrr: Number(r.usd_to_irr ?? Math.round(payload.usdToIrt) * 10),
+          usdToTry: Number(r.usd_to_try ?? payload.usdToTry),
+          irtToIrr: 10,
+          pricingNote: {
+            fa: String(noteObj.fa ?? payload.pricingNote?.fa ?? DEFAULT_CURRENCY_RATES.pricingNote.fa),
+            tr: String(noteObj.tr ?? payload.pricingNote?.tr ?? DEFAULT_CURRENCY_RATES.pricingNote.tr),
+            en: String(noteObj.en ?? payload.pricingNote?.en ?? DEFAULT_CURRENCY_RATES.pricingNote.en),
+          },
+          updatedBy: String(r.updated_by ?? 'admin'),
+          updatedAt: String(r.updated_at ?? new Date().toISOString()),
+        });
+        return { ok: true, rates: saved, message: data.message };
+      }
+      return { ok: false, error: data.error };
+    }
+
+    const current = readLocalCurrencyRates();
+    const saved = writeLocalCurrencyRates({
+      ...current,
+      usdToIrt: Math.round(payload.usdToIrt),
+      usdToIrr: Math.round(payload.usdToIrt) * 10,
+      usdToTry: Number(payload.usdToTry.toFixed(4)),
+      pricingNote: payload.pricingNote || current.pricingNote,
+      updatedBy: 'admin@renoarman.com',
+      updatedAt: new Date().toISOString(),
+    });
+    appendLocalAdminLog(
+      'currency_rates_update',
+      'currency_settings',
+      '1',
+      `Updated rates: 1 USD = ${saved.usdToIrt} IRT (${saved.usdToIrr} IRR) / ${saved.usdToTry} TRY`
+    );
+    return {
+      ok: true,
+      rates: saved,
+      message:
+        lang === 'fa'
+          ? 'نرخ‌های رسمی تبدیل ارز (تومان، ریال، دلار و لیر) با موفقیت ذخیره و در فروشگاه اعمال شد.'
+          : lang === 'tr'
+          ? 'Resmi döviz kurları (IRT, IRR, USD, TRY) kaydedildi ve mağazada aktif edildi.'
+          : 'Official tri-currency exchange rates (IRT, IRR, USD, TRY) saved and applied.',
+    };
+  },
+
+  /**
+   * GET /api/admin/parts/price-history.php
+   */
+  async adminListPartPriceHistory(
+    options: { page?: number; limit?: number; q?: string } = {},
+    lang: Language = 'fa'
+  ): Promise<{
+    ok: boolean;
+    history: PartPriceHistoryRecord[];
+    pagination: AdminPagination;
+    error?: string;
+    unauthorized?: boolean;
+  }> {
+    const page = Math.max(1, Math.floor(options.page || 1));
+    const perPage = Math.max(1, Math.min(100, Math.floor(options.limit || 20)));
+    const q = (options.q || '').trim().toLowerCase();
+
+    if (API_CONFIG.USE_LIVE_API) {
+      try {
+        const params = new URLSearchParams({ lang, page: String(page), limit: String(perPage) });
+        if (q) params.set('q', q);
+        const { status, data } = await requestAdminJson<{
+          ok?: boolean;
+          success?: boolean;
+          history?: Array<Record<string, unknown>>;
+          pagination?: BackendPaginationMeta;
+          error?: string;
+        }>(`/admin/parts/price-history.php?${params.toString()}`, { method: 'GET' });
+        if (status === 401 || status === 403) {
+          return {
+            ok: false,
+            history: [],
+            pagination: { totalItems: 0, totalPages: 0, currentPage: page, perPage, hasNextPage: false, hasPrevPage: false },
+            error: data.error,
+            unauthorized: true,
+          };
+        }
+        if ((data.ok || data.success) && Array.isArray(data.history)) {
+          const p = data.pagination;
+          return {
+            ok: true,
+            history: data.history.map((row) => {
+              const nameObj = (row.part_name || {}) as Partial<LocalizedText>;
+              const ctxRaw = String(row.currency_context ?? 'USD').toUpperCase();
+              return {
+                id: Number(row.id ?? 0),
+                partId: Number(row.part_id ?? 0),
+                oemCode: String(row.oem_code ?? ''),
+                partName: {
+                  fa: String(nameObj.fa ?? ''),
+                  tr: String(nameObj.tr ?? ''),
+                  en: String(nameObj.en ?? ''),
+                },
+                oldPriceUsd: row.old_price_usd !== null && row.old_price_usd !== undefined ? Number(row.old_price_usd) : null,
+                newPriceUsd: row.new_price_usd !== null && row.new_price_usd !== undefined ? Number(row.new_price_usd) : null,
+                oldPriceToman: row.old_price_toman !== null && row.old_price_toman !== undefined ? Number(row.old_price_toman) : null,
+                newPriceToman: row.new_price_toman !== null && row.new_price_toman !== undefined ? Number(row.new_price_toman) : null,
+                oldPriceTry: row.old_price_try !== null && row.old_price_try !== undefined ? Number(row.old_price_try) : null,
+                newPriceTry: row.new_price_try !== null && row.new_price_try !== undefined ? Number(row.new_price_try) : null,
+                oldCallForPrice: Boolean(row.old_call_for_price ?? false),
+                newCallForPrice: Boolean(row.new_call_for_price ?? false),
+                currencyContext: isValidCurrencyCode(ctxRaw) ? ctxRaw : 'USD',
+                changeReason: String(row.change_reason ?? ''),
+                changedBy: String(row.changed_by ?? ''),
+                createdAt: String(row.created_at ?? ''),
+              };
+            }),
+            pagination: {
+              totalItems: p?.total_items ?? data.history.length,
+              totalPages: p?.total_pages ?? 1,
+              currentPage: p?.current_page ?? page,
+              perPage: p?.per_page ?? perPage,
+              hasNextPage: Boolean(p?.has_next_page),
+              hasPrevPage: Boolean(p?.has_prev_page),
+            },
+          };
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    const all = readLocalPriceHistory();
+    const filtered = q
+      ? all.filter((h) =>
+          [h.oemCode, h.partName?.fa || '', h.partName?.tr || '', h.partName?.en || '', h.changeReason, h.changedBy]
+            .join(' ')
+            .toLowerCase()
+            .includes(q)
+        )
+      : all;
+    const totalItems = filtered.length;
+    const totalPages = totalItems > 0 ? Math.ceil(totalItems / perPage) : 0;
+    const start = (page - 1) * perPage;
+    return {
+      ok: true,
+      history: filtered.slice(start, start + perPage),
+      pagination: {
+        totalItems,
+        totalPages,
+        currentPage: page,
+        perPage,
+        hasNextPage: totalPages > 0 && page < totalPages,
+        hasPrevPage: totalPages > 0 && page > 1,
+      },
+    };
+  },
+
   async adminListPayments(
     options: { page?: number; limit?: number; status?: PaymentVerificationStatus | 'all'; q?: string } = {},
     lang: Language = 'fa'
   ): Promise<{
     ok: boolean;
     payments: PaymentRecord[];
-    summary: { verifiedRevenueToman: number; verifiedRevenueUsd: number; pendingCount: number; approvedCount: number };
+    summary: {
+      verifiedRevenueToman: number;
+      verifiedRevenueIrr: number;
+      verifiedRevenueUsd: number;
+      verifiedRevenueTry: number;
+      pendingCount: number;
+      approvedCount: number;
+    };
     pagination: AdminPagination;
     error?: string;
     unauthorized?: boolean;
@@ -4008,7 +4375,14 @@ export const apiService = {
           return {
             ok: false,
             payments: [],
-            summary: { verifiedRevenueToman: 0, verifiedRevenueUsd: 0, pendingCount: 0, approvedCount: 0 },
+            summary: {
+              verifiedRevenueToman: 0,
+              verifiedRevenueIrr: 0,
+              verifiedRevenueUsd: 0,
+              verifiedRevenueTry: 0,
+              pendingCount: 0,
+              approvedCount: 0,
+            },
             pagination: { totalItems: 0, totalPages: 0, currentPage: page, perPage, hasNextPage: false, hasPrevPage: false },
             error: data.error,
             unauthorized: true,
@@ -4019,33 +4393,43 @@ export const apiService = {
           const s = data.summary || {};
           return {
             ok: true,
-            payments: data.payments.map((row) => ({
-              id: Number(row.id ?? 0),
-              orderId: Number(row.order_id ?? 0),
-              orderNumber: String(row.order_number ?? ''),
-              orderStatus: (validateAdminOrderStatus(String(row.order_status ?? 'pending'))
-                ? String(row.order_status)
-                : 'pending') as OrderStatus,
-              userId: row.user_id !== null && row.user_id !== undefined ? Number(row.user_id) : null,
-              referenceCode: String(row.reference_code ?? ''),
-              trackingCode: String(row.tracking_code ?? ''),
-              amountToman: Number(row.amount_toman ?? 0),
-              amountUsd: Number(row.amount_usd ?? 0),
-              paymentMethod: (String(row.payment_method ?? 'online_gateway') as PaymentLedgerMethod),
-              receiptUrl: row.receipt_url ? String(row.receipt_url) : null,
-              payerName: String(row.payer_name ?? ''),
-              payerMobile: String(row.payer_mobile ?? ''),
-              payerEmail: String(row.payer_email ?? ''),
-              status: (String(row.status ?? 'pending') as PaymentVerificationStatus),
-              verifiedBy: row.verified_by ? String(row.verified_by) : null,
-              verifiedAt: row.verified_at ? String(row.verified_at) : null,
-              notes: String(row.notes ?? ''),
-              createdAt: String(row.created_at ?? ''),
-              updatedAt: String(row.updated_at ?? ''),
-            })),
+            payments: data.payments.map((row) => {
+              const curRaw = String(row.currency_code ?? 'IRT').toUpperCase();
+              const amountToman = Number(row.amount_toman ?? 0);
+              const amountUsd = Number(row.amount_usd ?? 0);
+              return {
+                id: Number(row.id ?? 0),
+                orderId: Number(row.order_id ?? 0),
+                orderNumber: String(row.order_number ?? ''),
+                orderStatus: (validateAdminOrderStatus(String(row.order_status ?? 'pending'))
+                  ? String(row.order_status)
+                  : 'pending') as OrderStatus,
+                userId: row.user_id !== null && row.user_id !== undefined ? Number(row.user_id) : null,
+                referenceCode: String(row.reference_code ?? ''),
+                trackingCode: String(row.tracking_code ?? ''),
+                currencyCode: isValidCurrencyCode(curRaw) ? curRaw : 'IRT',
+                amountToman,
+                amountIrr: Number(row.amount_irr ?? amountToman * 10),
+                amountUsd,
+                amountTry: Number(row.amount_try ?? Number((amountUsd * DEFAULT_TRY_RATE).toFixed(2))),
+                paymentMethod: String(row.payment_method ?? 'online_gateway') as PaymentLedgerMethod,
+                receiptUrl: row.receipt_url ? String(row.receipt_url) : null,
+                payerName: String(row.payer_name ?? ''),
+                payerMobile: String(row.payer_mobile ?? ''),
+                payerEmail: String(row.payer_email ?? ''),
+                status: String(row.status ?? 'pending') as PaymentVerificationStatus,
+                verifiedBy: row.verified_by ? String(row.verified_by) : null,
+                verifiedAt: row.verified_at ? String(row.verified_at) : null,
+                notes: String(row.notes ?? ''),
+                createdAt: String(row.created_at ?? ''),
+                updatedAt: String(row.updated_at ?? ''),
+              };
+            }),
             summary: {
               verifiedRevenueToman: Number(s.verified_revenue_toman ?? 0),
+              verifiedRevenueIrr: Number(s.verified_revenue_irr ?? Number(s.verified_revenue_toman ?? 0) * 10),
               verifiedRevenueUsd: Number(s.verified_revenue_usd ?? 0),
+              verifiedRevenueTry: Number(s.verified_revenue_try ?? 0),
               pendingCount: Number(s.pending_count ?? 0),
               approvedCount: Number(s.approved_count ?? 0),
             },
@@ -4078,15 +4462,27 @@ export const apiService = {
     const totalPages = totalItems > 0 ? Math.ceil(totalItems / perPage) : 0;
     const start = (page - 1) * perPage;
 
-    const verifiedRevenueToman = all.filter((p) => p.status === 'approved').reduce((s, p) => s + p.amountToman, 0);
-    const verifiedRevenueUsd = all.filter((p) => p.status === 'approved').reduce((s, p) => s + p.amountUsd, 0);
+    const approvedList = all.filter((p) => p.status === 'approved');
+    const verifiedRevenueToman = approvedList.reduce((s, p) => s + p.amountToman, 0);
+    const verifiedRevenueIrr = approvedList.reduce((s, p) => s + (p.amountIrr ?? p.amountToman * 10), 0);
+    const verifiedRevenueUsd = Number(approvedList.reduce((s, p) => s + p.amountUsd, 0).toFixed(2));
+    const verifiedRevenueTry = Number(
+      approvedList.reduce((s, p) => s + (p.amountTry ?? p.amountUsd * DEFAULT_TRY_RATE), 0).toFixed(2)
+    );
     const pendingCount = all.filter((p) => p.status === 'pending').length;
-    const approvedCount = all.filter((p) => p.status === 'approved').length;
+    const approvedCount = approvedList.length;
 
     return {
       ok: true,
       payments: filtered.slice(start, start + perPage),
-      summary: { verifiedRevenueToman, verifiedRevenueUsd, pendingCount, approvedCount },
+      summary: {
+        verifiedRevenueToman,
+        verifiedRevenueIrr,
+        verifiedRevenueUsd,
+        verifiedRevenueTry,
+        pendingCount,
+        approvedCount,
+      },
       pagination: {
         totalItems,
         totalPages,

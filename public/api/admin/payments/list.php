@@ -71,7 +71,9 @@ try {
     $summaryRow = $pdo->query(
         "SELECT
             COALESCE(SUM(CASE WHEN status = 'approved' THEN amount_toman ELSE 0 END), 0) AS verified_toman,
+            COALESCE(SUM(CASE WHEN status = 'approved' THEN amount_irr ELSE 0 END), 0) AS verified_irr,
             COALESCE(SUM(CASE WHEN status = 'approved' THEN amount_usd ELSE 0 END), 0) AS verified_usd,
+            COALESCE(SUM(CASE WHEN status = 'approved' THEN amount_try ELSE 0 END), 0) AS verified_try,
             SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_count,
             SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved_count
          FROM payments"
@@ -88,8 +90,11 @@ try {
                 p.user_id,
                 p.reference_code,
                 p.tracking_code,
+                p.currency_code,
                 p.amount_toman,
+                p.amount_irr,
                 p.amount_usd,
+                p.amount_try,
                 p.payment_method,
                 p.receipt_url,
                 COALESCE(NULLIF(p.payer_name, ''), o.customer_name, '') AS payer_name,
@@ -115,6 +120,11 @@ try {
         $stmt->execute();
 
         foreach ($stmt->fetchAll() as $row) {
+            $amtToman = (int) $row['amount_toman'];
+            $amtIrr = (int) ($row['amount_irr'] ?: ($amtToman * 10));
+            $amtUsd = (float) $row['amount_usd'];
+            $amtTry = (float) ($row['amount_try'] ?: round($amtUsd * 34.5, 2));
+
             $payments[] = [
                 'id' => (int) $row['id'],
                 'order_id' => (int) $row['order_id'],
@@ -123,8 +133,11 @@ try {
                 'user_id' => $row['user_id'] !== null ? (int) $row['user_id'] : null,
                 'reference_code' => (string) $row['reference_code'],
                 'tracking_code' => (string) $row['tracking_code'],
-                'amount_toman' => (int) $row['amount_toman'],
-                'amount_usd' => (float) $row['amount_usd'],
+                'currency_code' => (string) ($row['currency_code'] ?: 'IRT'),
+                'amount_toman' => $amtToman,
+                'amount_irr' => $amtIrr,
+                'amount_usd' => $amtUsd,
+                'amount_try' => $amtTry,
                 'payment_method' => (string) $row['payment_method'],
                 'receipt_url' => !empty($row['receipt_url']) ? (string) $row['receipt_url'] : null,
                 'payer_name' => (string) $row['payer_name'],
@@ -146,7 +159,9 @@ try {
         'payments' => $payments,
         'summary' => [
             'verified_revenue_toman' => (int) ($summaryRow['verified_toman'] ?? 0),
+            'verified_revenue_irr' => (int) ($summaryRow['verified_irr'] ?? 0),
             'verified_revenue_usd' => (float) ($summaryRow['verified_usd'] ?? 0),
+            'verified_revenue_try' => (float) ($summaryRow['verified_try'] ?? 0),
             'pending_count' => (int) ($summaryRow['pending_count'] ?? 0),
             'approved_count' => (int) ($summaryRow['approved_count'] ?? 0),
         ],

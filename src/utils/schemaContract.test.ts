@@ -9,7 +9,7 @@ const readRepoFile = (relPath: string): string =>
 
 function extractTableBlock(sql: string, tableName: string): string {
   const rx = new RegExp(
-    `CREATE TABLE IF NOT EXISTS ${tableName}\\s*\\(([\\s\\S]*?)\\)\\s*ENGINE=InnoDB[^;]*`,
+    `CREATE TABLE IF NOT EXISTS ${tableName}\\s*\\(([\\s\\S]*?)\\)\\s*ENGINE=InnoDB[^;"]*`,
     'i',
   );
   const match = sql.match(rx);
@@ -244,6 +244,7 @@ test('all 12 required MySQL tables exist in both schema.sql and api/db.php, and 
     'vehicles',
     'categories',
     'parts',
+    'currency_settings',
     'part_price_history',
     'orders',
     'order_items',
@@ -262,7 +263,204 @@ test('all 12 required MySQL tables exist in both schema.sql and api/db.php, and 
     /FOREIGN KEY\s*\(part_id\)\s*REFERENCES\s+parts\s*\(id\)\s*ON DELETE CASCADE ON UPDATE CASCADE/i,
   );
   assert.ok(dbPhp.includes('function recordPartPriceHistory('));
+  assert.ok(dbPhp.includes('function getCurrencySettings('));
   assert.ok(!workflow.includes('set ssl:verify-certificate no'), 'release.yml must not hardcode disabled TLS verification');
 });
+
+test('production hygiene: zero fake test/seed users/orders/suppliers/payments or reset-token bypasses exist anywhere', () => {
+  const schema = readRepoFile('database/schema.sql');
+  const dbPhp = readRepoFile('public/api/db.php');
+  const forgotPhp = readRepoFile('public/api/auth/forgot-password.php');
+  const apiServiceTs = readRepoFile('src/services/apiService.ts');
+  const adminDashTs = readRepoFile('src/components/AdminDashboard.tsx');
+  const currencySavePhp = readRepoFile('public/api/admin/currency/save.php');
+  const priceHistoryPhp = readRepoFile('public/api/admin/parts/price-history.php');
+
+  assert.ok(!schema.includes('SUP-734120'), 'schema.sql must not seed fake supplier SUP-734120');
+  assert.ok(!dbPhp.includes('isPreviewMailMode'), 'db.php must not contain preview mail bypass');
+  assert.ok(!forgotPhp.includes('previewResetToken'), 'forgot-password.php must never leak previewResetToken');
+  assert.ok(!apiServiceTs.includes('SEED_ACCOUNTS'), 'apiService.ts must not contain SEED_ACCOUNTS');
+  assert.ok(!apiServiceTs.includes('SEED_ORDERS'), 'apiService.ts must not contain SEED_ORDERS');
+  assert.ok(!apiServiceTs.includes('SEED_PAYMENTS'), 'apiService.ts must not contain SEED_PAYMENTS');
+  assert.ok(!apiServiceTs.includes('SEED_SUPPLIERS'), 'apiService.ts must not contain SEED_SUPPLIERS');
+  assert.ok(!apiServiceTs.includes('SEED_LOGS'), 'apiService.ts must not contain SEED_LOGS');
+  assert.ok(!apiServiceTs.includes('previewResetToken'), 'apiService.ts must not expose previewResetToken');
+  assert.ok(!adminDashTs.includes('onResetCatalog'), 'AdminDashboard must not expose factory-reset demo button');
+
+  assert.ok(currencySavePhp.includes('requireAdminUser($pdo, $lang)'));
+  assert.ok(currencySavePhp.includes('$pdo->beginTransaction()'));
+  assert.ok(priceHistoryPhp.includes('requireAdminUser($pdo, $lang)'));
+});
+
+function parseColumnNamesFromCreateTable(tableSql: string): string[] {
+  const openIdx = tableSql.indexOf('(');
+  const closeIdx = tableSql.lastIndexOf(')');
+  assert.ok(openIdx > -1 && closeIdx > openIdx, 'Invalid CREATE TABLE block');
+  const body = tableSql.slice(openIdx + 1, closeIdx);
+  const cols: string[] = [];
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim();
+    if (
+      !line ||
+      line.startsWith('--') ||
+      /^(PRIMARY|UNIQUE|KEY|INDEX|CONSTRAINT|FOREIGN|FULLTEXT)\b/i.test(line)
+    ) {
+      continue;
+    }
+    const m = line.match(/^`?([a-z][a-z0-9_]*)`?\s+[A-Z]+/i);
+    if (m) {
+      cols.push(m[1].toLowerCase());
+    }
+  }
+  return cols.sort();
+}
+
+function parseForeignKeyNamesFromCreateTable(tableSql: string): string[] {
+  const names: string[] = [];
+  const rx = /CONSTRAINT\s+`?([a-z0-9_]+)`?\s+FOREIGN\s+KEY/gi;
+  let match: RegExpExecArray | null;
+  while ((match = rx.exec(tableSql)) !== null) {
+    names.push(match[1].toLowerCase());
+  }
+  return names.sort();
+}
+
+function listPhpFilesRecursive(dir: string): string[] {
+  const results: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...listPhpFilesRecursive(fullPath));
+    } else if (entry.name.endsWith('.php')) {
+      results.push(fullPath);
+    }
+  }
+  return results.sort();
+}
+
+test('exact 13-table column and foreign-key parity between database/schema.sql and public/api/db.php with zero destructive DDL', () => {
+  const schema = readRepoFile('database/schema.sql');
+  const dbPhp = readRepoFile('public/api/db.php');
+
+  // Guard against accidental destructive drops on live MySQL databases
+  for (const [label, content] of [
+    ['database/schema.sql', schema],
+    ['public/api/db.php', dbPhp],
+  ] as const) {
+    assert.doesNotMatch(content, /\bDROP\s+TABLE\b/i, `${label} must never run destructive DROP TABLE`);
+    assert.doesNotMatch(content, /\bDROP\s+COLUMN\b/i, `${label} must never run destructive DROP COLUMN`);
+    assert.doesNotMatch(content, /\bTRUNCATE\s+TABLE\b/i, `${label} must never run destructive TRUNCATE TABLE`);
+  }
+
+  const tables = [
+    'admin_users',
+    'users',
+    'password_resets',
+    'vehicles',
+    'categories',
+    'parts',
+    'currency_settings',
+    'part_price_history',
+    'orders',
+    'order_items',
+    'payments',
+    'supplier_applications',
+    'admin_logs',
+  ];
+
+  for (const table of tables) {
+    const schemaBlock = extractTableBlock(schema, table);
+    const dbPhpBlock = extractTableBlock(dbPhp, table);
+
+    const schemaCols = parseColumnNamesFromCreateTable(schemaBlock);
+    const dbPhpCols = parseColumnNamesFromCreateTable(dbPhpBlock);
+    assert.deepEqual(
+      dbPhpCols,
+      schemaCols,
+      `Column mismatch between database/schema.sql and public/api/db.php for table "${table}"`,
+    );
+
+    const schemaFks = parseForeignKeyNamesFromCreateTable(schemaBlock);
+    const dbPhpFks = parseForeignKeyNamesFromCreateTable(dbPhpBlock);
+    assert.deepEqual(
+      dbPhpFks,
+      schemaFks,
+      `Foreign-key constraint mismatch between database/schema.sql and public/api/db.php for table "${table}"`,
+    );
+  }
+
+  // Verify shared safe PDO SQLSTATE 23000 helper exists and is wired into FK-sensitive endpoints
+  assert.ok(dbPhp.includes('function sendSafeDatabaseExceptionResponse('));
+  assert.ok(dbPhp.includes("if ($sqlState === '23000')"));
+  assert.ok(dbPhp.includes('$driverCode === 1062'));
+  assert.ok(dbPhp.includes('$driverCode === 1451'));
+  assert.ok(dbPhp.includes('$driverCode === 1452'));
+
+  for (const fkEndpoint of [
+    'public/api/admin/categories/save.php',
+    'public/api/admin/categories/delete.php',
+    'public/api/admin/vehicles/save.php',
+    'public/api/admin/vehicles/delete.php',
+    'public/api/admin/parts/delete.php',
+    'public/api/orders/create.php',
+    'public/api/admin/payments/verify.php',
+  ]) {
+    const code = readRepoFile(fkEndpoint);
+    assert.ok(
+      code.includes('sendSafeDatabaseExceptionResponse('),
+      `${fkEndpoint} must delegate PDO exceptions to sendSafeDatabaseExceptionResponse`,
+    );
+  }
+});
+
+test('all PHP API endpoints avoid raw SQL error leaks and unparameterized variable queries', () => {
+  const phpFiles = listPhpFilesRecursive(path.join(ROOT, 'public/api'));
+  assert.ok(phpFiles.length >= 30, 'Expected full PHP API tree under public/api');
+
+  for (const fullPath of phpFiles) {
+    const relPath = path.relative(ROOT, fullPath);
+    const code = fs.readFileSync(fullPath, 'utf8');
+    assert.doesNotMatch(
+      code,
+      /sendJson\s*\([^;]{0,400}->getMessage\(\)/,
+      `${relPath} must never expose raw exception messages in JSON API responses`,
+    );
+    assert.doesNotMatch(
+      code,
+      /->query\s*\([^)]*\$/,
+      `${relPath} must use PDO prepared statements instead of interpolating variables into ->query()`,
+    );
+  }
+});
+
+test('site architecture, brand theme, immutable footer credit, and overflow containment remain intact', () => {
+  const indexCss = readRepoFile('src/index.css');
+  const appTsx = readRepoFile('src/App.tsx');
+  const footerTsx = readRepoFile('src/components/FooterAndInfoModals.tsx');
+
+  // Strict CSS containment & Renoarman theme tokens
+  assert.ok(indexCss.includes('box-sizing: border-box;'));
+  assert.ok(indexCss.includes('max-width: 100%;'));
+  assert.ok(indexCss.includes('min-width: 0;'));
+  assert.ok(indexCss.includes('overflow-x: clip;'));
+  assert.ok(indexCss.includes('#0D0D0D'));
+  assert.ok(indexCss.includes('#F7C300'));
+  assert.ok(indexCss.includes('#C98A00'));
+
+  // Isolated /admin route and single header/footer mounts
+  assert.ok(appTsx.includes("appRoute === 'admin'"));
+  assert.equal((appTsx.match(/<Header\b/g) || []).length, 1, 'App.tsx must mount Header exactly once');
+  assert.equal(
+    (appTsx.match(/<FooterAndInfoModals\b/g) || []).length,
+    1,
+    'App.tsx must mount FooterAndInfoModals exactly once',
+  );
+
+  // Immutable brand and footer credit
+  assert.ok(footerTsx.includes('Powered by Naser Tavakkoli . @ntgalaxy'));
+  assert.ok(footerTsx.includes('RENOARMAN') || footerTsx.includes('رنوآرمان'));
+});
+
+
 
 

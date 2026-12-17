@@ -151,15 +151,12 @@ try {
     if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
-    error_log('[RENOARMAN api/admin/parts/delete.php] ' . $e->getMessage());
-    sendJson([
-        'ok' => false,
-        'success' => false,
-        'error' => trMsg(
-            $lang,
-            'خطای سرور در حذف قطعه.',
-            'Parça silinirken sunucu hatası oluştu.',
-            'Server error while deleting spare part.'
-        ),
-    ], 500);
+    sendSafeDatabaseExceptionResponse(
+        $e,
+        $lang,
+        'RENOARMAN api/admin/parts/delete.php',
+        'خطای سرور در حذف قطعه.',
+        'Parça silinirken sunucu hatası oluştu.',
+        'Server error while deleting spare part.'
+    );
 }

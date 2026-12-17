@@ -148,10 +148,12 @@ try {
     if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
-    error_log('[RENOARMAN api/admin/payments/verify.php] ' . $e->getMessage());
-    sendJson([
-        'ok' => false,
-        'success' => false,
-        'error' => trMsg($lang, 'خطای سرور در تایید پرداخت.', 'Ödeme doğrulamasında sunucu hatası.', 'Server error while verifying payment.'),
-    ], 500);
+    sendSafeDatabaseExceptionResponse(
+        $e,
+        $lang,
+        'RENOARMAN api/admin/payments/verify.php',
+        'خطای سرور در تایید پرداخت.',
+        'Ödeme doğrulamasında sunucu hatası.',
+        'Server error while verifying payment.'
+    );
 }
