@@ -10,7 +10,7 @@ declare(strict_types=1);
  * from MySQL `parts`; verifies and decrements inventory inside a PDO transaction.
  */
 
-require_once __DIR__ . '/../db.php';
+require_once __DIR__ . '/../rates_service.php';
 
 $input = readJsonInput();
 $lang = getActiveLang($input);
@@ -97,10 +97,12 @@ $currencyCode = in_array($rawCurrencyCode, ['IRT', 'IRR', 'USD', 'TRY'], true)
 try {
     $pdo = getDbConnection();
     ensureAdminSchema($pdo);
-    $rates = getCurrencySettings($pdo);
-    $usdToIrt = max(1.0, (float) $rates['usd_to_irt']);
+    $rates = getLiveExchangeRates($pdo, false, false);
+    $usdToIrt = max(1000.0, (float) $rates['usd_to_irt']);
     $usdToTry = max(0.01, (float) $rates['usd_to_try']);
+    $tryToIrt = max(1.0, (float) ($rates['try_to_irt'] ?? ($usdToIrt / $usdToTry)));
     $irtToIrr = max(1, (int) $rates['irt_to_irr']);
+    $rateSource = substr((string) ($rates['source'] ?? 'live_feed'), 0, 64);
     $user = requireAuthenticatedUser($pdo, $lang);
     $userId = (int) $user['id'];
 
@@ -127,15 +129,35 @@ try {
     $pdo->beginTransaction();
 
     $partByIdStmt = $pdo->prepare(
-        'SELECT id, slug, oem_code, name_fa, name_tr, name_en, price, price_toman, price_try, is_call_for_price, stock_qty
-         FROM parts
-         WHERE id = :id AND is_active = 1
+        'SELECT p.id, p.slug, p.oem_code, p.name_fa, p.name_tr, p.name_en,
+                p.price, p.price_toman, p.price_try, p.is_call_for_price, p.stock_qty,
+                p.is_active, p.vehicle_id, p.renault_model,
+                c.is_active AS category_is_active,
+                cp.is_active AS parent_category_is_active,
+                v.is_active AS vehicle_is_active,
+                (SELECT COUNT(*) FROM vehicles vx WHERE FIND_IN_SET(vx.slug, p.renault_model) > 0) AS mapped_vehicles_total,
+                (SELECT COUNT(*) FROM vehicles va WHERE va.is_active = 1 AND FIND_IN_SET(va.slug, p.renault_model) > 0) AS mapped_vehicles_active
+         FROM parts p
+         INNER JOIN categories c ON c.id = p.category_id
+         LEFT JOIN categories cp ON cp.id = c.parent_id
+         LEFT JOIN vehicles v ON v.id = p.vehicle_id
+         WHERE p.id = :id
          FOR UPDATE'
     );
     $partBySlugStmt = $pdo->prepare(
-        'SELECT id, slug, oem_code, name_fa, name_tr, name_en, price, price_toman, price_try, is_call_for_price, stock_qty
-         FROM parts
-         WHERE slug = :slug AND is_active = 1
+        'SELECT p.id, p.slug, p.oem_code, p.name_fa, p.name_tr, p.name_en,
+                p.price, p.price_toman, p.price_try, p.is_call_for_price, p.stock_qty,
+                p.is_active, p.vehicle_id, p.renault_model,
+                c.is_active AS category_is_active,
+                cp.is_active AS parent_category_is_active,
+                v.is_active AS vehicle_is_active,
+                (SELECT COUNT(*) FROM vehicles vx WHERE FIND_IN_SET(vx.slug, p.renault_model) > 0) AS mapped_vehicles_total,
+                (SELECT COUNT(*) FROM vehicles va WHERE va.is_active = 1 AND FIND_IN_SET(va.slug, p.renault_model) > 0) AS mapped_vehicles_active
+         FROM parts p
+         INNER JOIN categories c ON c.id = p.category_id
+         LEFT JOIN categories cp ON cp.id = c.parent_id
+         LEFT JOIN vehicles v ON v.id = p.vehicle_id
+         WHERE p.slug = :slug
          FOR UPDATE'
     );
     // Unique placeholders (:qty_deduct and :qty_check) required for native PDO prepares
@@ -174,6 +196,44 @@ try {
                     'One of the selected spare parts no longer exists in the catalog.'
                 ),
             ], 404);
+        }
+
+        $isPartActive = ((int) ($part['is_active'] ?? 1)) === 1;
+        $isCatActive = ((int) ($part['category_is_active'] ?? 1)) === 1
+            && ($part['parent_category_is_active'] === null || ((int) $part['parent_category_is_active']) === 1);
+        $isVehicleActive = ($part['vehicle_id'] === null || $part['vehicle_is_active'] === null || ((int) $part['vehicle_is_active']) === 1)
+            && !(((int) ($part['mapped_vehicles_total'] ?? 0)) > 0 && ((int) ($part['mapped_vehicles_active'] ?? 0)) === 0);
+
+        if (!$isPartActive || !$isCatActive || !$isVehicleActive) {
+            $pdo->rollBack();
+            $oemLabel = (string) ($part['oem_code'] ?? $partKey);
+            $reasonMsg = !$isCatActive
+                ? trMsg(
+                    $lang,
+                    sprintf('قطعه %s به دلیل غیرفعال بودن موقت دسته‌بندی آن در دسترس نیست. لطفاً پیش از ثبت سفارش آن را از سبد خرید حذف کنید.', $oemLabel),
+                    sprintf('%s kodlu parça, bağlı olduğu kategori geçici olarak gizlendiği için sipariş edilemez. Lütfen sepetten çıkarın.', $oemLabel),
+                    sprintf('Part %s is temporarily unavailable because its category is disabled. Please remove it from your cart before checkout.', $oemLabel)
+                )
+                : (!$isVehicleActive
+                    ? trMsg(
+                        $lang,
+                        sprintf('قطعه %s به دلیل غیرفعال بودن موقت مدل خودروی مرتبط در دسترس نیست. لطفاً پیش از ثبت سفارش آن را از سبد خرید حذف کنید.', $oemLabel),
+                        sprintf('%s kodlu parça, bağlı olduğu araç modeli geçici olarak gizlendiği için sipariş edilemez. Lütfen sepetten çıkarın.', $oemLabel),
+                        sprintf('Part %s is temporarily unavailable because its vehicle model is disabled. Please remove it from your cart before checkout.', $oemLabel)
+                    )
+                    : trMsg(
+                        $lang,
+                        sprintf('قطعه %s در حال حاضر غیرفعال و ناموجود است. لطفاً آن را از سبد خرید حذف کنید.', $oemLabel),
+                        sprintf('%s kodlu parça şu anda pasif durumda. Lütfen sepetten çıkarın.', $oemLabel),
+                        sprintf('Part %s is currently disabled and unavailable. Please remove it from your cart before checkout.', $oemLabel)
+                    ));
+            sendJson([
+                'ok' => false,
+                'success' => false,
+                'unavailable_part_id' => (string) $partKey,
+                'unavailable_oem_code' => $oemLabel,
+                'error' => $reasonMsg,
+            ], 409);
         }
 
         $resolvedPartDbId = (int) $part['id'];
@@ -226,14 +286,11 @@ try {
             ], 422);
         }
 
-        // Authoritative tri-currency prices taken strictly from MySQL `parts` & `currency_settings`
-        $unitPrice = round((float) $part['price'], 2);
-        $unitPriceIrt = ($part['price_toman'] !== null && (int) $part['price_toman'] > 0)
-            ? (int) $part['price_toman']
-            : (int) round($unitPrice * $usdToIrt);
-        $unitPriceTry = ($part['price_try'] !== null && (float) $part['price_try'] > 0)
-            ? round((float) $part['price_try'], 2)
-            : round($unitPrice * $usdToTry, 2);
+        // Authoritative live-rate tri-currency prices calculated from MySQL `parts` + live `rates`
+        $resolvedUnit = resolveLivePartPricesServer($part, $rates);
+        $unitPrice = $resolvedUnit['usd'];
+        $unitPriceIrt = $resolvedUnit['irt'];
+        $unitPriceTry = $resolvedUnit['try_amount'];
 
         $lineTotal = round($unitPrice * $qty, 2);
         $lineTotalIrt = $unitPriceIrt * $qty;
@@ -281,14 +338,14 @@ try {
         'INSERT INTO orders (
             order_code, user_id, customer_email, customer_name, customer_mobile,
             delivery_address, delivery_method, payment_method,
-            currency_code, exchange_rate_irt, exchange_rate_try,
+            currency_code, exchange_rate_irt, exchange_rate_try, exchange_rate_try_irt, rate_source,
             subtotal, shipping, total,
             subtotal_irt, shipping_irt, total_irt, total_irr, total_try,
             status, created_at
          ) VALUES (
             :order_code, :user_id, :customer_email, :customer_name, :customer_mobile,
             :delivery_address, :delivery_method, :payment_method,
-            :currency_code, :exchange_rate_irt, :exchange_rate_try,
+            :currency_code, :exchange_rate_irt, :exchange_rate_try, :exchange_rate_try_irt, :rate_source,
             :subtotal, :shipping, :total,
             :subtotal_irt, :shipping_irt, :total_irt, :total_irr, :total_try,
             :status, NOW()
@@ -305,6 +362,8 @@ try {
     $orderStmt->bindValue(':currency_code', $currencyCode, PDO::PARAM_STR);
     $orderStmt->bindValue(':exchange_rate_irt', number_format($usdToIrt, 2, '.', ''), PDO::PARAM_STR);
     $orderStmt->bindValue(':exchange_rate_try', number_format($usdToTry, 4, '.', ''), PDO::PARAM_STR);
+    $orderStmt->bindValue(':exchange_rate_try_irt', number_format($tryToIrt, 2, '.', ''), PDO::PARAM_STR);
+    $orderStmt->bindValue(':rate_source', $rateSource, PDO::PARAM_STR);
     $orderStmt->bindValue(':subtotal', number_format($subtotal, 2, '.', ''), PDO::PARAM_STR);
     $orderStmt->bindValue(':shipping', number_format($shipping, 2, '.', ''), PDO::PARAM_STR);
     $orderStmt->bindValue(':total', number_format($totalAmount, 2, '.', ''), PDO::PARAM_STR);
@@ -413,6 +472,8 @@ try {
         'currency_code' => $currencyCode,
         'exchange_rate_irt' => $usdToIrt,
         'exchange_rate_try' => $usdToTry,
+        'exchange_rate_try_irt' => $tryToIrt,
+        'rate_source' => $rateSource,
         'subtotal' => $subtotal,
         'shipping' => $shipping,
         'total_amount' => $totalAmount,

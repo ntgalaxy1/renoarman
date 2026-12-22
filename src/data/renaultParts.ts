@@ -273,6 +273,8 @@ export const PART_CATEGORIES: CategoryTileDefinition[] = [
 export const RENAULT_SPARE_PARTS: SparePart[] = [
   {
     id: 'ren-8200568671',
+    vehicleId: 3,
+    categoryId: 5,
     oemCode: '8200568671',
     crossRefCodes: ['7700875000', '2244800Q0A', '224018760R'],
     category: 'ignition',
@@ -316,6 +318,8 @@ export const RENAULT_SPARE_PARTS: SparePart[] = [
   },
   {
     id: 'ren-963010191r',
+    vehicleId: 3,
+    categoryId: 3,
     oemCode: '963010191R',
     crossRefCodes: ['963020183R', '7701477251', '963650005R'],
     category: 'body',
@@ -359,6 +363,8 @@ export const RENAULT_SPARE_PARTS: SparePart[] = [
   },
   {
     id: 'ren-152089599r',
+    vehicleId: 2,
+    categoryId: 1,
     oemCode: '152089599R',
     crossRefCodes: ['8200768913', '165467674R', '164004350R'],
     category: 'filters',
@@ -402,6 +408,8 @@ export const RENAULT_SPARE_PARTS: SparePart[] = [
   },
   {
     id: 'ren-402060010r',
+    vehicleId: 1,
+    categoryId: 7,
     oemCode: '402060010R',
     crossRefCodes: ['410607115R', '402064151R', 'DF4381S'],
     category: 'brakes',
@@ -445,6 +453,8 @@ export const RENAULT_SPARE_PARTS: SparePart[] = [
   },
   {
     id: 'ren-543020058r',
+    vehicleId: 1,
+    categoryId: 6,
     oemCode: '543020058R',
     crossRefCodes: ['543024726R', '8200811407', 'KYB-338738'],
     category: 'suspension',
@@ -488,6 +498,8 @@ export const RENAULT_SPARE_PARTS: SparePart[] = [
   },
   {
     id: 'ren-260109807r',
+    vehicleId: 3,
+    categoryId: 3,
     oemCode: '260109807R',
     crossRefCodes: ['260605636R', '7701063218', 'VALEO-043821'],
     category: 'body',
@@ -531,6 +543,8 @@ export const RENAULT_SPARE_PARTS: SparePart[] = [
   },
   {
     id: 'ren-130c17529r',
+    vehicleId: 1,
+    categoryId: 4,
     oemCode: '130C17529R',
     crossRefCodes: ['7701477023', '130C13191R', 'CT1126WP1'],
     category: 'engine',
@@ -574,6 +588,8 @@ export const RENAULT_SPARE_PARTS: SparePart[] = [
   },
   {
     id: 'ren-302057505r',
+    vehicleId: 5,
+    categoryId: 2,
     oemCode: '302057505R',
     crossRefCodes: ['7701479062', '306206219R', '622316233'],
     category: 'transmission',
@@ -617,6 +633,8 @@ export const RENAULT_SPARE_PARTS: SparePart[] = [
   },
   {
     id: 'ren-214100063r',
+    vehicleId: 1,
+    categoryId: 1,
     oemCode: '214100063R',
     crossRefCodes: ['8200735039', '214104318R', 'NRF-53814'],
     category: 'filters',

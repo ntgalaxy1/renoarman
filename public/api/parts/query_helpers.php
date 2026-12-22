@@ -309,17 +309,26 @@ function escapeSqlLikeTerm(string $term): string
  */
 function buildPartsWhereClause(array $filters): array
 {
-    $clauses = ['p.is_active = 1'];
+    $clauses = [
+        'p.is_active = 1',
+        'c.is_active = 1',
+        '(c.parent_id IS NULL OR cp.is_active = 1)',
+        '(p.vehicle_id IS NULL OR v.is_active = 1)',
+        "(p.renault_model = '' OR NOT EXISTS (SELECT 1 FROM vehicles vx WHERE FIND_IN_SET(vx.slug, p.renault_model) > 0) OR EXISTS (SELECT 1 FROM vehicles va WHERE va.is_active = 1 AND FIND_IN_SET(va.slug, p.renault_model) > 0))",
+    ];
     $bindings = [];
     $intBindings = [];
 
     if (!empty($filters['vehicle_id'])) {
         $clauses[] = 'p.vehicle_id = :filter_vehicle_id';
+        $clauses[] = 'v.is_active = 1';
         $intBindings[':filter_vehicle_id'] = (int) $filters['vehicle_id'];
     } elseif ($filters['model'] !== null) {
         $clauses[] = '(FIND_IN_SET(:filter_model_csv, p.renault_model) > 0 OR v.slug = :filter_model_slug)';
+        $clauses[] = 'NOT EXISTS (SELECT 1 FROM vehicles vfi WHERE vfi.slug = :filter_model_inactive AND vfi.is_active = 0)';
         $bindings[':filter_model_csv'] = $filters['model'];
         $bindings[':filter_model_slug'] = $filters['model'];
+        $bindings[':filter_model_inactive'] = $filters['model'];
     }
 
     if (!empty($filters['category_id'])) {
@@ -530,6 +539,7 @@ function fetchPaginatedParts(PDO $pdo, array $filters): array
 
     $fromSql = 'FROM parts p
                 INNER JOIN categories c ON c.id = p.category_id
+                LEFT JOIN categories cp ON cp.id = c.parent_id
                 LEFT JOIN vehicles v ON v.id = p.vehicle_id';
 
     $countSql = "SELECT COUNT(*) {$fromSql} WHERE {$whereSql}";

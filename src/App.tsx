@@ -20,6 +20,7 @@ import {
   PaymentRecord,
   PaymentVerificationStatus,
   ProfileUpdateInput,
+  RateMode,
   RegistrationInput,
   RenaultModelId,
   SortOption,
@@ -46,6 +47,13 @@ import {
   getDefaultCurrencyForLanguage,
   isValidCurrencyCode,
 } from './utils/currencyLogic';
+import {
+  evaluateCartAvailability,
+  getActiveStorefrontCategories,
+  getActiveStorefrontVehicles,
+  resolvePartVisibility,
+} from './utils/catalogVisibility';
+import { invalidateCatalogCache } from './utils/catalogCache';
 import { Header, RenaultDiamond3D } from './components/Header';
 import { CatalogSection } from './components/CatalogSection';
 import { StudioCategoryVisual } from './components/admin/AdminCategoriesTab';
@@ -248,22 +256,56 @@ export default function App() {
 
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminAuthRequired, setAdminAuthRequired] = useState<boolean>(
-    () => API_CONFIG.USE_LIVE_API && !getAdminAuthToken()
+    () => !getAdminAuthToken()
   );
   const [needsAdminSetup, setNeedsAdminSetup] = useState<boolean>(false);
+  const [hasPasscodeEnv, setHasPasscodeEnv] = useState<boolean>(false);
+  const [adminStatusError, setAdminStatusError] = useState<string | null>(null);
+  const [adminUsername, setAdminUsername] = useState<string | null>(null);
+  const [adminFullName, setAdminFullName] = useState<string | null>(null);
   const [adminEmail, setAdminEmail] = useState<string | null>(null);
+
+  const [isRefreshingRates, setIsRefreshingRates] = useState<boolean>(false);
 
   // Sync live public categories, vehicles & official exchange rates for storefront
   useEffect(() => {
     let active = true;
+    if (!API_CONFIG.USE_LIVE_API) {
+      // In preview/offline mode, keep full local records (including isActive: false)
+      // so storefront hides inactive ones while cart/admin can show exact disable reasons.
+      setCategories(readLocalCategories());
+      setVehicles(readLocalVehicles());
+      setCatalog(readStoredCatalog());
+      apiService.getCurrencyRates(lang).then((rates) => {
+        if (active) setCurrencyRates(rates);
+      });
+      return () => {
+        active = false;
+      };
+    }
+
     Promise.all([
       apiService.listPublicCategories(lang),
       apiService.listPublicVehicles(lang),
       apiService.getCurrencyRates(lang),
     ]).then(([catList, vehList, rates]) => {
       if (!active) return;
-      if (catList.length > 0) setCategories(catList);
-      if (vehList.length > 0) setVehicles(vehList);
+      if (appRoute === 'storefront') {
+        const activeCatIds = new Set(catList.map((c) => c.id));
+        setCategories((prev) => {
+          const inactivePrev = prev
+            .filter((c) => !activeCatIds.has(c.id))
+            .map((c) => ({ ...c, isActive: false }));
+          return [...catList, ...inactivePrev];
+        });
+        const activeVehIds = new Set(vehList.map((v) => v.id));
+        setVehicles((prev) => {
+          const inactivePrev = prev
+            .filter((v) => !activeVehIds.has(v.id))
+            .map((v) => ({ ...v, isActive: false }));
+          return [...vehList, ...inactivePrev];
+        });
+      }
       setCurrencyRates(rates);
     });
     return () => {
@@ -271,14 +313,58 @@ export default function App() {
     };
   }, [lang, appRoute]);
 
-  // Check whether first-run admin setup is required on live PHP server
+  // Automatic real-time exchange-rate refresh interval (respects short cache TTL, pauses when tab is hidden)
   useEffect(() => {
-    if (appRoute === 'admin' && API_CONFIG.USE_LIVE_API && adminAuthRequired) {
-      apiService.adminCheckSetupStatus(lang).then((status) => {
-        setNeedsAdminSetup(status.needsSetup);
-      });
+    if (!isOnline) return;
+    const ttlMs = Math.max(30, Math.min(300, currencyRates.cacheTtlSeconds || 60)) * 1000;
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      apiService
+        .getCurrencyRates(lang)
+        .then((rates) => {
+          setCurrencyRates(rates);
+        })
+        .catch(() => {
+          // keep current live rate snapshot silently on transient network hiccup
+        });
+    }, ttlMs);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [lang, isOnline, currencyRates.cacheTtlSeconds]);
+
+  const handleRefreshStorefrontRates = useCallback(async () => {
+    setIsRefreshingRates(true);
+    try {
+      const fresh = await apiService.getCurrencyRates(lang, { forceRefresh: true });
+      setCurrencyRates(fresh);
+    } finally {
+      setIsRefreshingRates(false);
     }
-  }, [appRoute, adminAuthRequired, lang]);
+  }, [lang]);
+
+  // Check server-side admin session cookie & first-run setup status on /admin
+  useEffect(() => {
+    if (appRoute !== 'admin') return;
+    let active = true;
+    apiService.adminCheckSetupStatus(lang).then((status) => {
+      if (!active) return;
+      setNeedsAdminSetup(status.needsSetup);
+      setHasPasscodeEnv(status.hasPasscodeEnv);
+      setAdminStatusError(status.statusError || null);
+      if (status.authenticated && status.admin) {
+        setAdminUsername(status.admin.username);
+        setAdminFullName(status.admin.fullName);
+        setAdminEmail(status.admin.email);
+        setAdminAuthRequired(false);
+      } else {
+        setAdminAuthRequired(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [appRoute, lang]);
 
   const refreshAdminData = useCallback(
     async (
@@ -389,9 +475,9 @@ export default function App() {
     ]
   );
 
-  // Sync admin datasets whenever route switches to /admin or filters/pages change
+  // Sync admin datasets whenever authenticated admin visits /admin or filters/pages change
   useEffect(() => {
-    if (appRoute === 'admin' && (!API_CONFIG.USE_LIVE_API || !adminAuthRequired)) {
+    if (appRoute === 'admin' && !adminAuthRequired) {
       refreshAdminData();
     }
   }, [appRoute, adminAuthRequired, refreshAdminData]);
@@ -412,6 +498,8 @@ export default function App() {
     inStockOnly,
     sortBy,
     catalog,
+    categories,
+    vehicles,
     pageSize: API_CONFIG.CATALOG_PAGE_SIZE,
   });
 
@@ -657,12 +745,15 @@ export default function App() {
 
   // Admin Authentication & Async REST CRUD Handlers
   const handleAdminLogin = async (creds: {
+    username?: string;
     email?: string;
     password?: string;
     passcode?: string;
   }) => {
     const res = await apiService.adminLogin(creds, lang);
     if (res.ok) {
+      setAdminUsername(res.username || 'admin');
+      setAdminFullName(res.fullName || 'RENOARMAN Admin');
       setAdminEmail(res.email || 'admin@renoarman.com');
       setAdminAuthRequired(false);
       setNeedsAdminSetup(false);
@@ -672,6 +763,7 @@ export default function App() {
   };
 
   const handleAdminSetup = async (input: {
+    username: string;
     email: string;
     fullName: string;
     password: string;
@@ -679,6 +771,8 @@ export default function App() {
   }) => {
     const res = await apiService.adminSetupAccount(input, lang);
     if (res.ok) {
+      setAdminUsername(res.username || input.username);
+      setAdminFullName(res.fullName || input.fullName);
       setAdminEmail(res.email || input.email);
       setAdminAuthRequired(false);
       setNeedsAdminSetup(false);
@@ -702,12 +796,30 @@ export default function App() {
     return res;
   };
 
-  const handleAdminLogout = () => {
-    apiService.adminLogout();
-    setAdminEmail(null);
-    if (API_CONFIG.USE_LIVE_API) {
+  const handleUpdateAdminProfile = async (input: {
+    username: string;
+    fullName: string;
+  }) => {
+    const res = await apiService.adminUpdateProfile(input, lang);
+    if (res.unauthorized) {
       setAdminAuthRequired(true);
     }
+    if (res.ok) {
+      if (res.username) setAdminUsername(res.username);
+      if (res.fullName) setAdminFullName(res.fullName);
+      if (res.email) setAdminEmail(res.email);
+      await refreshAdminData();
+    }
+    return res;
+  };
+
+  const handleAdminLogout = async () => {
+    await apiService.adminLogout(lang);
+    setAdminUsername(null);
+    setAdminFullName(null);
+    setAdminEmail(null);
+    setAdminAuthRequired(true);
+    setNeedsAdminSetup(false);
   };
 
   const handleAdminCreatePart = async (part: SparePart) => {
@@ -803,8 +915,12 @@ export default function App() {
   };
 
   const handleSaveCurrencyRates = async (payload: {
+    baseCurrency?: 'IRT' | 'USD';
+    rateMode?: RateMode;
     usdToIrt: number;
     usdToTry: number;
+    marginPercent?: number;
+    cacheTtlSeconds?: number;
     pricingNote: LocalizedText;
   }) => {
     const res = await apiService.adminSaveCurrencyRates(payload, lang);
@@ -815,6 +931,18 @@ export default function App() {
     if (res.ok && res.rates) {
       setCurrencyRates(res.rates);
       await refreshAdminData();
+    }
+    return res;
+  };
+
+  const handleAdminRefreshLiveRates = async () => {
+    const res = await apiService.adminRefreshLiveRates(lang);
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+      return res;
+    }
+    if (res.ok && res.rates) {
+      setCurrencyRates(res.rates);
     }
     return res;
   };
@@ -844,6 +972,26 @@ export default function App() {
     return res;
   };
 
+  const handleToggleCategoryActive = async (id: number, nextIsActive: boolean) => {
+    const res = await apiService.adminToggleCategoryActive(id, nextIsActive, lang);
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+      return res;
+    }
+    if (res.ok) {
+      invalidateCatalogCache();
+      if (res.categories) {
+        setCategories(res.categories);
+      } else if (res.category) {
+        setCategories((prev) =>
+          prev.map((c) => (c.id === id ? { ...c, ...res.category, isActive: nextIsActive } : c))
+        );
+      }
+      await refreshAdminData();
+    }
+    return res;
+  };
+
   const handleDeleteCategory = async (
     id: number,
     options?: { deactivateIfInUse?: boolean; reassignToCategoryId?: number }
@@ -854,6 +1002,7 @@ export default function App() {
       return res;
     }
     if (res.ok) {
+      invalidateCatalogCache();
       if (res.categories) {
         setCategories(res.categories);
       }
@@ -880,8 +1029,29 @@ export default function App() {
       return res;
     }
     if (res.ok) {
+      invalidateCatalogCache();
       if (res.vehicles) {
         setVehicles(res.vehicles);
+      }
+      await refreshAdminData();
+    }
+    return res;
+  };
+
+  const handleToggleVehicleActive = async (id: number, nextIsActive: boolean) => {
+    const res = await apiService.adminToggleVehicleActive(id, nextIsActive, lang);
+    if (res.unauthorized) {
+      setAdminAuthRequired(true);
+      return res;
+    }
+    if (res.ok) {
+      invalidateCatalogCache();
+      if (res.vehicles) {
+        setVehicles(res.vehicles);
+      } else if (res.vehicle) {
+        setVehicles((prev) =>
+          prev.map((v) => (v.id === id ? { ...v, ...res.vehicle, isActive: nextIsActive } : v))
+        );
       }
       await refreshAdminData();
     }
@@ -895,6 +1065,7 @@ export default function App() {
       return res;
     }
     if (res.ok) {
+      invalidateCatalogCache();
       if (res.vehicles) {
         setVehicles(res.vehicles);
       }
@@ -1017,17 +1188,46 @@ export default function App() {
 
   const cartTotals = useMemo(() => calculateCartTotals(cart, catalog), [cart, catalog]);
 
-  // Active dynamic Renault vehicle models synced with /admin Vehicles CRUD
-  const activeVehicleModels = useMemo(
-    () =>
-      vehicles
-        .filter((v) => v.isActive)
-        .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id),
-    [vehicles]
-  );
+  // Active dynamic Renault vehicle models & categories synced with /admin toggles
+  const activeVehicleModels = useMemo(() => getActiveStorefrontVehicles(vehicles), [vehicles]);
+  const activeCategories = useMemo(() => getActiveStorefrontCategories(categories), [categories]);
+
+  // Auto-reset active storefront filters & close detail modal if a selected category/vehicle is disabled
+  useEffect(() => {
+    if (
+      selectedCategory !== 'all' &&
+      categories.length > 0 &&
+      !activeCategories.some((c) => c.slug === selectedCategory)
+    ) {
+      setSelectedCategory('all');
+    }
+  }, [selectedCategory, categories.length, activeCategories]);
+
+  useEffect(() => {
+    if (
+      selectedModel !== 'all' &&
+      vehicles.length > 0 &&
+      !activeVehicleModels.some((v) => v.slug === selectedModel)
+    ) {
+      setSelectedModel('all');
+    }
+  }, [selectedModel, vehicles.length, activeVehicleModels]);
+
+  useEffect(() => {
+    if (
+      selectedPart &&
+      !resolvePartVisibility(selectedPart, categories, vehicles).visibleOnStorefront
+    ) {
+      setSelectedPart(null);
+    }
+  }, [selectedPart, categories, vehicles]);
 
   // Storefront Handlers
   const handleAddToCart = (partId: string, quantity = 1) => {
+    const part = catalog.find((p) => p.id === partId);
+    if (part && !resolvePartVisibility(part, categories, vehicles).visibleOnStorefront) {
+      return;
+    }
     setCart((prev) => {
       const existing = prev.find((i) => i.partId === partId);
       if (existing) {
@@ -1099,7 +1299,20 @@ export default function App() {
   const handlePlaceOrder = async (
     checkout: CheckoutSubmissionInput
   ): Promise<{ ok: boolean; order?: CustomerOrder; error?: string }> => {
-    if (!currentUser || cartTotals.detailedItems.length === 0) {
+    const cartAvailability = evaluateCartAvailability(cart, catalog, categories, vehicles);
+    if (cartAvailability.hasUnavailableItems) {
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? 'برخی قطعات سبد خرید به دلیل غیرفعال شدن موقت خودرو یا دسته‌بندی در دسترس نیستند. لطفاً آن‌ها را حذف کنید.'
+            : lang === 'tr'
+            ? 'Sepetinizdeki bazı parçalar ilgili araç veya kategori devre dışı bırakıldığı için mevcut değil. Lütfen kaldırın.'
+            : 'Some items in your cart are unavailable because their vehicle or category is temporarily disabled. Please remove them first.',
+      };
+    }
+
+    if (!currentUser || cartAvailability.availableLines.length === 0) {
       return {
         ok: false,
         error:
@@ -1217,6 +1430,10 @@ export default function App() {
           isLoadingData={adminLoading}
           isAdminAuthRequired={adminAuthRequired}
           needsAdminSetup={needsAdminSetup}
+          hasPasscodeEnv={hasPasscodeEnv}
+          adminStatusError={adminStatusError}
+          adminUsername={adminUsername}
+          adminFullName={adminFullName}
           adminEmail={adminEmail}
           fontComboMode={fontComboMode}
           latinFontMode={latinFontMode}
@@ -1226,6 +1443,7 @@ export default function App() {
           onAdminLogin={handleAdminLogin}
           onAdminSetup={handleAdminSetup}
           onChangeAdminPassword={handleChangeAdminPassword}
+          onUpdateAdminProfile={handleUpdateAdminProfile}
           onAdminLogout={handleAdminLogout}
           onRefreshAdminData={() => refreshAdminData()}
           onCreatePart={handleAdminCreatePart}
@@ -1234,6 +1452,7 @@ export default function App() {
           onUpdatePriceStock={handleUpdateCatalogPriceStock}
           onBulkUpdatePricing={handleBulkUpdatePricing}
           onSaveCurrencyRates={handleSaveCurrencyRates}
+          onRefreshLiveRates={handleAdminRefreshLiveRates}
           onSearchPriceHistory={(q) => {
             setPriceHistorySearch(q);
             setPriceHistoryPage(1);
@@ -1241,8 +1460,10 @@ export default function App() {
           onPagePriceHistory={(page) => setPriceHistoryPage(page)}
           onRefreshPriceHistory={() => refreshAdminData()}
           onSaveCategory={handleSaveCategory}
+          onToggleCategoryActive={handleToggleCategoryActive}
           onDeleteCategory={handleDeleteCategory}
           onSaveVehicle={handleSaveVehicle}
+          onToggleVehicleActive={handleToggleVehicleActive}
           onDeleteVehicle={handleDeleteVehicle}
           onUploadWebp={handleUploadWebp}
           onGenerateStudioVisual={handleGenerateStudioVisual}
@@ -1311,6 +1532,7 @@ export default function App() {
         lang={lang}
         t={t}
         currency={currency}
+        currencyRates={currencyRates}
         onSelectCurrency={handleSelectCurrency}
         onSelectLang={setLang}
         searchQuery={searchQuery}
@@ -1455,10 +1677,7 @@ export default function App() {
                   </span>
                 </button>
 
-                {categories
-                  .filter((c) => c.isActive)
-                  .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id)
-                  .map((cat) => {
+                {activeCategories.map((cat) => {
                     const isActive = selectedCategory === cat.slug;
                     return (
                       <button
@@ -1611,6 +1830,8 @@ export default function App() {
           currency={currency}
           currencyRates={currencyRates}
           onSelectCurrency={handleSelectCurrency}
+          onRefreshRates={handleRefreshStorefrontRates}
+          isRefreshingRates={isRefreshingRates}
           selectedModel={selectedModel}
           activeModelName={activeModelObj.name[lang]}
           sortBy={sortBy}
@@ -1788,6 +2009,7 @@ export default function App() {
           ==================================================================== */}
       <FooterAndInfoModals
         lang={lang}
+        activeCategories={activeCategories}
         activeModal={activeFooterModal}
         onOpenModal={setActiveFooterModal}
         onOpenAccountModal={() => {
@@ -1842,6 +2064,8 @@ export default function App() {
             onSelectCurrency={handleSelectCurrency}
             cart={cart}
             catalog={catalog}
+            categories={categories}
+            vehicles={vehicles}
             currentUser={currentUser}
             onClose={() => setIsCartOpen(false)}
             onUpdateQuantity={handleUpdateCartQty}

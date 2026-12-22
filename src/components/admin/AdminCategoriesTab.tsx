@@ -4,6 +4,8 @@ import {
   ArrowDown,
   ArrowUp,
   Edit3,
+  Eye,
+  EyeOff,
   Plus,
   Search,
   Sparkles,
@@ -145,6 +147,10 @@ interface AdminCategoriesTabProps {
     sortOrder: number;
     isActive: boolean;
   }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onToggleCategoryActive: (
+    id: number,
+    nextIsActive: boolean
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onDeleteCategory: (
     id: number,
     options?: { deactivateIfInUse?: boolean; reassignToCategoryId?: number }
@@ -164,6 +170,7 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
   lang,
   categories,
   onSaveCategory,
+  onToggleCategoryActive,
   onDeleteCategory,
   onUploadWebp,
   onGenerateStudioVisual,
@@ -338,6 +345,34 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
     }
   };
 
+  const handleToggleActive = async (cat: CategoryRecord) => {
+    setBusyId(cat.id);
+    try {
+      const nextActive = !cat.isActive;
+      const res = await onToggleCategoryActive(cat.id, nextActive);
+      if (res.ok) {
+        onToast(
+          res.message ||
+            (nextActive
+              ? lang === 'fa'
+                ? `دسته‌بندی «${cat.name.fa}» فعال شد.`
+                : lang === 'tr'
+                ? `"${cat.name.tr}" kategorisi yeniden aktifleştirildi.`
+                : `Category "${cat.name.en}" re-enabled.`
+              : lang === 'fa'
+              ? `دسته‌بندی «${cat.name.fa}» به صورت موقت مخفی شد.`
+              : lang === 'tr'
+              ? `"${cat.name.tr}" kategorisi geçici olarak gizlendi.`
+              : `Category "${cat.name.en}" temporarily hidden.`)
+        );
+      } else {
+        onError(res.error || 'Failed to update category visibility.');
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const openDeleteModal = (cat: CategoryRecord) => {
     setDeleteTarget(cat);
     const firstAlternative = categories.find((c) => c.id !== cat.id && c.isActive) || categories.find((c) => c.id !== cat.id);
@@ -431,26 +466,47 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
           <div
             key={cat.id}
             data-testid={`admin-category-card-${cat.slug}`}
-            className="rounded-2xl bg-[#0D0D0D] border border-slate-800 hover:border-[#F7C300]/50 transition-colors overflow-hidden flex flex-col min-w-0"
+            className={`rounded-2xl bg-[#0D0D0D] border transition-colors overflow-hidden flex flex-col min-w-0 ${
+              cat.isActive
+                ? 'border-slate-800 hover:border-[#F7C300]/50'
+                : 'border-amber-700/60 hover:border-amber-500/80'
+            }`}
           >
             <div className="relative h-36 w-full bg-[#0D0D0D] border-b border-slate-800/80 overflow-hidden">
-              <StudioCategoryVisual
-                imageWebp={cat.imagePath ?? cat.imageWebp}
-                accentIcon={cat.accentIcon}
-                alt={cat.name[lang]}
-              />
-              <div className="absolute top-2.5 start-2.5 flex items-center gap-1.5">
+              <div className={`w-full h-full transition-opacity ${cat.isActive ? 'opacity-100' : 'opacity-45 grayscale-[35%]'}`}>
+                <StudioCategoryVisual
+                  imageWebp={cat.imagePath ?? cat.imageWebp}
+                  accentIcon={cat.accentIcon}
+                  alt={cat.name[lang]}
+                />
+              </div>
+              <div className="absolute top-2.5 start-2.5 flex flex-wrap items-center gap-1.5 max-w-[85%]">
                 <span dir="ltr" className="px-2 py-0.5 rounded bg-black/80 border border-[#F7C300]/40 text-[#F7C300] font-mono text-[10px] font-bold">
                   #{cat.sortOrder} · {cat.slug}
                 </span>
-                {!cat.isActive && (
-                  <span className="px-2 py-0.5 rounded bg-rose-950/90 text-rose-300 text-[10px] font-bold">
-                    {lang === 'fa' ? 'مخفی' : 'Hidden'}
-                  </span>
-                )}
+                <span
+                  data-testid={`admin-category-status-${cat.slug}`}
+                  className={`px-2 py-0.5 rounded text-[10px] font-extrabold border ${
+                    cat.isActive
+                      ? 'bg-emerald-950/90 border-emerald-600/50 text-emerald-300'
+                      : 'bg-amber-950/95 border-amber-500/60 text-amber-200'
+                  }`}
+                >
+                  {cat.isActive
+                    ? lang === 'fa'
+                      ? 'فعال'
+                      : lang === 'tr'
+                      ? 'Aktif'
+                      : 'Active'
+                    : lang === 'fa'
+                    ? 'غیرفعال موقت / مخفی'
+                    : lang === 'tr'
+                    ? 'Geçici Pasif / Gizli'
+                    : 'Temporarily Disabled / Hidden'}
+                </span>
               </div>
               <div className="absolute bottom-2 end-2 px-2 py-0.5 rounded bg-black/80 text-slate-200 text-[10px] font-bold">
-                {cat.partsCount ?? 0} {lang === 'fa' ? 'قطعه' : 'parts'}
+                {cat.partsCount ?? 0} {lang === 'fa' ? 'قطعه' : lang === 'tr' ? 'parça' : 'parts'}
               </div>
             </div>
 
@@ -465,7 +521,60 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                     {cat.description[lang]}
                   </p>
                 )}
+                {!cat.isActive && (
+                  <p className="mt-1.5 text-[10.5px] font-semibold text-amber-300/90">
+                    {lang === 'fa'
+                      ? 'این دسته‌بندی و تمام قطعات زیرمجموعه آن موقتاً در فروشگاه مخفی هستند.'
+                      : lang === 'tr'
+                      ? 'Bu kategori ve altındaki tüm parçalar mağazada geçici olarak gizlidir.'
+                      : 'This category and all its child parts are temporarily hidden on the storefront.'}
+                  </p>
+                )}
               </div>
+
+              {/* Primary Reversible Temporary Disable / Re-enable Toggle */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={cat.isActive}
+                data-testid={`admin-category-toggle-${cat.slug}`}
+                disabled={busyId === cat.id}
+                onClick={() => handleToggleActive(cat)}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-50 ${
+                  cat.isActive
+                    ? 'bg-[#151A25] hover:bg-amber-950/50 border-slate-700 hover:border-amber-500/60 text-slate-100'
+                    : 'bg-emerald-950/60 hover:bg-emerald-900/70 border-emerald-600/60 text-emerald-200'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  {cat.isActive ? (
+                    <EyeOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {cat.isActive
+                      ? lang === 'fa'
+                        ? 'غیرفعال موقت / مخفی‌سازی'
+                        : lang === 'tr'
+                        ? 'Geçici Gizle / Pasifleştir'
+                        : 'Temporarily Disable / Hide'
+                      : lang === 'fa'
+                      ? 'فعال‌سازی مجدد در فروشگاه'
+                      : lang === 'tr'
+                      ? 'Mağazada Yeniden Aktifleştir'
+                      : 'Re-enable on Storefront'}
+                  </span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={`w-9 h-5 rounded-full p-0.5 flex items-center transition-colors shrink-0 ${
+                    cat.isActive ? 'bg-emerald-500 justify-end' : 'bg-slate-600 justify-start'
+                  }`}
+                >
+                  <span className="w-4 h-4 rounded-full bg-white shadow" />
+                </span>
+              </button>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
                 <div className="flex items-center gap-1">
@@ -496,16 +605,23 @@ export const AdminCategoriesTab: React.FC<AdminCategoriesTabProps> = ({
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-bold cursor-pointer"
                   >
                     <Edit3 className="w-3.5 h-3.5 text-[#F7C300]" />
-                    <span>{lang === 'fa' ? 'ویرایش' : 'Edit'}</span>
+                    <span>{lang === 'fa' ? 'ویرایش' : lang === 'tr' ? 'Düzenle' : 'Edit'}</span>
                   </button>
                   <button
                     type="button"
                     disabled={busyId === cat.id}
                     onClick={() => openDeleteModal(cat)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900/70 border border-rose-700/50 text-rose-200 text-xs font-bold cursor-pointer disabled:opacity-40"
+                    title={
+                      lang === 'fa'
+                        ? 'حذف دائمی (توصیه می‌شود از غیرفعال موقت استفاده کنید)'
+                        : lang === 'tr'
+                        ? 'Kalıcı sil (geçici gizleme önerilir)'
+                        : 'Permanent delete (temporary disable recommended)'
+                    }
+                    aria-label={`Permanently delete ${cat.slug}`}
+                    className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/70 border border-slate-800 hover:border-rose-700/60 text-slate-400 hover:text-rose-300 transition-colors cursor-pointer disabled:opacity-40"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>{lang === 'fa' ? 'حذف' : 'Delete'}</span>
                   </button>
                 </div>
               </div>

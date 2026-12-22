@@ -77,7 +77,10 @@ try {
     }
 
     $whereSql = !empty($clauses) ? implode(' AND ', $clauses) : '1 = 1';
-    $joinSql = 'FROM parts p INNER JOIN categories c ON c.id = p.category_id LEFT JOIN vehicles v ON v.id = p.vehicle_id';
+    $joinSql = 'FROM parts p
+                INNER JOIN categories c ON c.id = p.category_id
+                LEFT JOIN categories cp ON cp.id = c.parent_id
+                LEFT JOIN vehicles v ON v.id = p.vehicle_id';
 
     $countStmt = $pdo->prepare("SELECT COUNT(*) {$joinSql} WHERE {$whereSql}");
     foreach ($strBindings as $ph => $val) {
@@ -100,7 +103,12 @@ try {
                     p.origin_fa, p.origin_tr, p.origin_en, p.specs_json,
                     p.price, p.price_toman, p.price_try, p.is_call_for_price, p.stock_qty,
                     p.featured_priority, p.image_path, p.svg_diagram_type,
-                    p.is_featured, p.is_active, p.created_at, p.updated_at
+                    p.is_featured, p.is_active, p.created_at, p.updated_at,
+                    c.is_active AS category_is_active,
+                    cp.is_active AS parent_category_is_active,
+                    v.is_active AS vehicle_is_active,
+                    (SELECT COUNT(*) FROM vehicles vx WHERE FIND_IN_SET(vx.slug, p.renault_model) > 0) AS mapped_vehicles_total,
+                    (SELECT COUNT(*) FROM vehicles va WHERE va.is_active = 1 AND FIND_IN_SET(va.slug, p.renault_model) > 0) AS mapped_vehicles_active
              {$joinSql}
              WHERE {$whereSql}
              ORDER BY p.is_active DESC, p.is_featured DESC, p.featured_priority DESC, p.id DESC

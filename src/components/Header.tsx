@@ -1,8 +1,8 @@
 import React, { useId, useState } from 'react';
 import { Download, Search, ShoppingCart, User } from 'lucide-react';
-import { CurrencyCode, CustomerAccount, Language, PartCategoryId } from '../types/store';
+import { CurrencyCode, CurrencyRates, CustomerAccount, Language, PartCategoryId } from '../types/store';
 import { UIStrings } from '../data/translations';
-import { CURRENCY_OPTIONS } from '../utils/currencyLogic';
+import { CURRENCY_OPTIONS, DEFAULT_CURRENCY_RATES, formatLiveRateSummary } from '../utils/currencyLogic';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 /**
@@ -311,6 +311,7 @@ export const RenoArmanCombinedLogo: React.FC<{
 interface HeaderProps {
   lang: Language;
   currency: CurrencyCode;
+  currencyRates?: CurrencyRates;
   t: UIStrings;
   onSelectLang: (lang: Language) => void;
   onSelectCurrency: (currency: CurrencyCode) => void;
@@ -327,6 +328,7 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   lang,
   currency,
+  currencyRates = DEFAULT_CURRENCY_RATES,
   t,
   onSelectLang,
   onSelectCurrency,
@@ -506,6 +508,7 @@ export const Header: React.FC<HeaderProps> = ({
               data-testid="header-currency-select"
               value={currency}
               onChange={(e) => onSelectCurrency(e.target.value as CurrencyCode)}
+              title={formatLiveRateSummary(currencyRates, lang)}
               aria-label={
                 lang === 'fa' ? 'واحد پول نمایش قیمت' : lang === 'tr' ? 'Para Birimi' : 'Display Currency'
               }

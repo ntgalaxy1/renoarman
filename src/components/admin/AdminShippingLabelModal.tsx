@@ -208,6 +208,12 @@ export const AdminShippingLabelModal: React.FC<AdminShippingLabelModalProps> = (
               IRT: {totalIrt.toLocaleString('en-US')} · IRR: {totalIrr.toLocaleString('en-US')} · USD: $
               {order.totalUsd.toFixed(2)} · TRY: ₺{totalTry.toFixed(2)}
             </div>
+            <div dir="ltr" className="text-[10.5px] font-mono text-slate-500 tabular-nums">
+              {lang === 'fa' ? 'نرخ تثبیت‌شده فاکتور: ' : 'Locked Rate: '}1 USD ={' '}
+              {Math.round(rateIrt).toLocaleString('en-US')} IRT · 1 TRY ={' '}
+              {Math.round(order.exchangeRateTryIrt ?? rateIrt / Math.max(0.01, rateTry)).toLocaleString('en-US')} IRT · 1 USD ={' '}
+              {rateTry.toFixed(2)} TRY
+            </div>
           </div>
         </div>
       </div>

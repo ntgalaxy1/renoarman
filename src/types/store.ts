@@ -2,12 +2,22 @@ export type Language = 'fa' | 'tr' | 'en';
 
 export type CurrencyCode = 'IRT' | 'IRR' | 'USD' | 'TRY';
 
+export type RateMode = 'live' | 'manual';
+
 export interface CurrencyRates {
   baseCurrency: 'USD' | 'IRT' | 'TRY';
+  rateMode: RateMode;
   usdToIrt: number;
   usdToIrr: number;
   usdToTry: number;
+  tryToIrt: number;
+  tryToIrr: number;
   irtToIrr: number;
+  marginPercent: number;
+  cacheTtlSeconds: number;
+  source: string;
+  cached?: boolean;
+  fetchedAt: string;
   pricingNote: LocalizedText;
   updatedBy: string;
   updatedAt: string;
@@ -95,6 +105,7 @@ export interface VehicleRecord {
 
 export interface CategoryRecord {
   id: number;
+  parentId?: number | null;
   slug: string;
   name: LocalizedText;
   description?: LocalizedText;
@@ -134,6 +145,12 @@ export interface SparePart {
   svgDiagramType: SvgDiagramType;
   isFeatured?: boolean;
   isActive?: boolean;
+  categoryIsActive?: boolean;
+  parentCategoryIsActive?: boolean;
+  vehicleIsActive?: boolean;
+  hiddenViaCategory?: boolean;
+  hiddenViaVehicle?: boolean;
+  effectiveIsActive?: boolean;
 }
 
 export interface CustomerAccount {
@@ -269,6 +286,8 @@ export interface CustomerOrder {
   currencyCode?: CurrencyCode;
   exchangeRateIrt?: number;
   exchangeRateTry?: number;
+  exchangeRateTryIrt?: number;
+  rateSource?: string;
   items: OrderLineItem[];
   subtotalUsd: number;
   shippingUsd: number;

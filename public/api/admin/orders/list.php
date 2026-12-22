@@ -94,6 +94,8 @@ try {
                 o.currency_code,
                 o.exchange_rate_irt,
                 o.exchange_rate_try,
+                o.exchange_rate_try_irt,
+                o.rate_source,
                 o.tracking_code,
                 o.subtotal,
                 o.shipping,
@@ -169,8 +171,9 @@ try {
 
         foreach ($orderRows as $row) {
             $oid = (int) $row['id'];
-            $rateIrt = (float) ($row['exchange_rate_irt'] ?: 65000);
-            $rateTry = (float) ($row['exchange_rate_try'] ?: 34.5);
+            $rateIrt = (float) ($row['exchange_rate_irt'] ?: 298000);
+            $rateTry = (float) ($row['exchange_rate_try'] ?: 38.0);
+            $rateTryIrt = (float) ($row['exchange_rate_try_irt'] ?: round($rateIrt / max(0.01, $rateTry), 2));
             $totalUsd = (float) $row['total'];
             $totalIrt = (int) ($row['total_irt'] ?: round($totalUsd * $rateIrt));
             $totalIrr = (int) ($row['total_irr'] ?: ($totalIrt * 10));
@@ -190,6 +193,8 @@ try {
                 'currency_code' => (string) ($row['currency_code'] ?: 'IRT'),
                 'exchange_rate_irt' => $rateIrt,
                 'exchange_rate_try' => $rateTry,
+                'exchange_rate_try_irt' => $rateTryIrt,
+                'rate_source' => (string) ($row['rate_source'] ?: 'live_feed'),
                 'tracking_code' => (string) ($row['tracking_code'] ?? ''),
                 'subtotal' => (float) $row['subtotal'],
                 'shipping' => (float) $row['shipping'],

@@ -6,9 +6,12 @@ import {
   computeAdminKpis,
   DEFAULT_VEHICLES,
   escapeCsvCell,
+  normalizeAdminUsername,
   sanitizeCategorySlug,
   sanitizeVehicleSlug,
   validateAdminPasswordChange,
+  validateAdminProfileUpdate,
+  validateAdminUsername,
   validateTrackingCode,
 } from './adminLogic';
 import {
@@ -151,6 +154,28 @@ describe('adminLogic pure utilities', () => {
     assert.equal(
       validateAdminPasswordChange({ currentPassword: 'OldPass123', newPassword: 'StrongPass456', confirmPassword: 'StrongPass456' }, 'fa').valid,
       true
+    );
+  });
+
+  it('normalizes and validates admin usernames and profile updates strictly', () => {
+    assert.equal(normalizeAdminUsername('  Naser_۱۲  '), 'naser_12');
+    assert.equal(validateAdminUsername('admin', 'en').valid, true);
+    assert.equal(validateAdminUsername('naser.tavakkoli_1', 'fa').valid, true);
+    assert.equal(validateAdminUsername('ab', 'en').valid, false);
+    assert.equal(validateAdminUsername('-invalid', 'tr').valid, false);
+    assert.equal(validateAdminUsername('bad space', 'fa').valid, false);
+
+    assert.equal(
+      validateAdminProfileUpdate({ username: 'reno_admin', fullName: 'Naser Admin' }, 'en').valid,
+      true
+    );
+    assert.equal(
+      validateAdminProfileUpdate({ username: 'reno_admin', fullName: 'A' }, 'fa').valid,
+      false
+    );
+    assert.equal(
+      validateAdminProfileUpdate({ username: 'x', fullName: 'Naser Admin' }, 'tr').valid,
+      false
     );
   });
 

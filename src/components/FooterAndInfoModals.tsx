@@ -17,7 +17,7 @@ import {
   Truck,
   UserCheck,
 } from 'lucide-react';
-import { Language, PartCategoryId, RenaultModelId } from '../types/store';
+import { CategoryRecord, Language, PartCategoryId, RenaultModelId } from '../types/store';
 import { RenoArmanCombinedLogo } from './Header';
 
 const StoreInfoModals = lazy(() => import('./StoreInfoModals'));
@@ -35,6 +35,7 @@ export type FooterModalId =
 
 interface FooterAndInfoModalsProps {
   lang: Language;
+  activeCategories?: CategoryRecord[];
   activeModal: FooterModalId;
   onOpenModal: (modalId: FooterModalId) => void;
   onOpenAccountModal: () => void;
@@ -44,6 +45,7 @@ interface FooterAndInfoModalsProps {
 
 export const FooterAndInfoModals: React.FC<FooterAndInfoModalsProps> = ({
   lang,
+  activeCategories,
   activeModal,
   onOpenModal,
   onOpenAccountModal,
@@ -86,7 +88,7 @@ export const FooterAndInfoModals: React.FC<FooterAndInfoModalsProps> = ({
     }
   };
 
-  const partQuickLinks: { category: PartCategoryId; label: Record<Language, string> }[] = [
+  const defaultPartQuickLinks: { category: PartCategoryId; label: Record<Language, string> }[] = [
     {
       category: 'engine',
       label: { fa: 'قطعات موتوری', tr: 'Motor Parçaları', en: 'Engine Parts' },
@@ -112,6 +114,14 @@ export const FooterAndInfoModals: React.FC<FooterAndInfoModalsProps> = ({
       label: { fa: 'گیربکس و کلاچ EDC', tr: 'Şanzıman & EDC Kavrama', en: 'Gearbox & EDC Clutch' },
     },
   ];
+
+  const partQuickLinks =
+    activeCategories !== undefined
+      ? activeCategories.slice(0, 8).map((cat) => ({
+          category: cat.slug as PartCategoryId,
+          label: cat.name,
+        }))
+      : defaultPartQuickLinks;
 
   return (
     <>

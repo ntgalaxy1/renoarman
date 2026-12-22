@@ -339,6 +339,24 @@ function formatAdminPartRow(array $row): array
         'image_url' => $img,
         'svg_diagram_type' => (string) ($row['svg_diagram_type'] ?: 'timing'),
         'is_active' => (int) ($row['is_active'] ?? 1) === 1,
+        'category_is_active' => !array_key_exists('category_is_active', $row) || ((int) $row['category_is_active'] === 1),
+        'parent_category_is_active' => !array_key_exists('parent_category_is_active', $row) || $row['parent_category_is_active'] === null || ((int) $row['parent_category_is_active'] === 1),
+        'vehicle_is_active' => !array_key_exists('vehicle_is_active', $row) || $row['vehicle_is_active'] === null || ((int) $row['vehicle_is_active'] === 1),
+        'hidden_via_category' => (
+            (array_key_exists('category_is_active', $row) && (int) $row['category_is_active'] !== 1)
+            || (array_key_exists('parent_category_is_active', $row) && $row['parent_category_is_active'] !== null && (int) $row['parent_category_is_active'] !== 1)
+        ),
+        'hidden_via_vehicle' => (
+            (array_key_exists('vehicle_is_active', $row) && $row['vehicle_is_active'] !== null && (int) $row['vehicle_is_active'] !== 1)
+            || ((int) ($row['mapped_vehicles_total'] ?? 0) > 0 && (int) ($row['mapped_vehicles_active'] ?? 0) === 0)
+        ),
+        'effective_is_active' => (
+            ((int) ($row['is_active'] ?? 1) === 1)
+            && (!array_key_exists('category_is_active', $row) || (int) $row['category_is_active'] === 1)
+            && (!array_key_exists('parent_category_is_active', $row) || $row['parent_category_is_active'] === null || (int) $row['parent_category_is_active'] === 1)
+            && (!array_key_exists('vehicle_is_active', $row) || $row['vehicle_is_active'] === null || (int) $row['vehicle_is_active'] === 1)
+            && !((int) ($row['mapped_vehicles_total'] ?? 0) > 0 && (int) ($row['mapped_vehicles_active'] ?? 0) === 0)
+        ),
         'created_at' => (string) ($row['created_at'] ?? ''),
         'updated_at' => (string) ($row['updated_at'] ?? ''),
     ];

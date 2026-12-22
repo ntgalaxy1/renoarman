@@ -10,8 +10,8 @@ import {
 } from '../types/store';
 import { normalizeLocalizedDigits } from './storeLogic';
 
-export const DEFAULT_TOMAN_RATE = 65000;
-export const DEFAULT_TRY_RATE = 34.5;
+export const DEFAULT_TOMAN_RATE = 298000;
+export const DEFAULT_TRY_RATE = 38.0;
 
 export const DEFAULT_VEHICLES: VehicleRecord[] = [
   {
@@ -344,6 +344,64 @@ export function sanitizeVehicleSlug(raw: string): string {
     return '';
   }
   return ascii;
+}
+
+export function normalizeAdminUsername(raw: string): string {
+  return normalizeLocalizedDigits(raw).trim().toLowerCase();
+}
+
+export function validateAdminUsername(
+  raw: string,
+  lang: Language
+): { valid: boolean; normalized: string; error?: string } {
+  const normalized = normalizeAdminUsername(raw);
+  if (!/^[a-z0-9][a-z0-9._-]{2,63}$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error:
+        lang === 'fa'
+          ? 'نام کاربری مدیر باید ۳ تا ۶۴ کاراکتر انگلیسی (حروف کوچک، عدد، نقطه، خط تیره یا زیرخط) باشد و با حرف یا عدد شروع شود.'
+          : lang === 'tr'
+          ? 'Yönetici kullanıcı adı 3-64 karakter (küçük harf, rakam, ., _, -) olmalı ve harf veya rakamla başlamalıdır.'
+          : 'Admin username must be 3–64 characters (lowercase letters, digits, dots, hyphens, underscores) starting with a letter or digit.',
+    };
+  }
+  return { valid: true, normalized };
+}
+
+export function validateAdminProfileUpdate(
+  input: { username: string; fullName: string },
+  lang: Language
+): { valid: boolean; username: string; fullName: string; error?: string } {
+  const fullName = input.fullName.trim();
+  if (fullName.length < 2 || fullName.length > 120) {
+    return {
+      valid: false,
+      username: normalizeAdminUsername(input.username),
+      fullName,
+      error:
+        lang === 'fa'
+          ? 'نام نمایشی مدیر باید بین ۲ تا ۱۲۰ کاراکتر باشد.'
+          : lang === 'tr'
+          ? 'Yönetici görünen adı 2 ile 120 karakter arasında olmalıdır.'
+          : 'Admin display name must be between 2 and 120 characters.',
+    };
+  }
+  const usernameCheck = validateAdminUsername(input.username, lang);
+  if (!usernameCheck.valid) {
+    return {
+      valid: false,
+      username: usernameCheck.normalized,
+      fullName,
+      error: usernameCheck.error,
+    };
+  }
+  return {
+    valid: true,
+    username: usernameCheck.normalized,
+    fullName,
+  };
 }
 
 export function validateAdminPasswordChange(

@@ -52,7 +52,7 @@ try {
         $orderStmt = $pdo->prepare(
             'SELECT id, order_code, customer_email, customer_name, customer_mobile,
                     delivery_address, delivery_method, payment_method,
-                    currency_code, exchange_rate_irt, exchange_rate_try,
+                    currency_code, exchange_rate_irt, exchange_rate_try, exchange_rate_try_irt, rate_source,
                     subtotal, shipping, total,
                     subtotal_irt, shipping_irt, total_irt, total_irr, total_try,
                     status, created_at
@@ -115,8 +115,9 @@ try {
 
         foreach ($orderRows as $row) {
             $oid = (int) $row['id'];
-            $rateIrt = (float) ($row['exchange_rate_irt'] ?: 65000);
-            $rateTry = (float) ($row['exchange_rate_try'] ?: 34.5);
+            $rateIrt = (float) ($row['exchange_rate_irt'] ?: 298000);
+            $rateTry = (float) ($row['exchange_rate_try'] ?: 38.0);
+            $rateTryIrt = (float) ($row['exchange_rate_try_irt'] ?: round($rateIrt / max(0.01, $rateTry), 2));
             $totalUsd = (float) $row['total'];
             $totalIrt = (int) ($row['total_irt'] ?: round($totalUsd * $rateIrt));
             $totalIrr = (int) ($row['total_irr'] ?: ($totalIrt * 10));
@@ -135,6 +136,8 @@ try {
                 'currency_code' => (string) ($row['currency_code'] ?: 'IRT'),
                 'exchange_rate_irt' => $rateIrt,
                 'exchange_rate_try' => $rateTry,
+                'exchange_rate_try_irt' => $rateTryIrt,
+                'rate_source' => (string) ($row['rate_source'] ?: 'live_feed'),
                 'subtotal' => (float) $row['subtotal'],
                 'shipping' => (float) $row['shipping'],
                 'total_amount' => $totalUsd,

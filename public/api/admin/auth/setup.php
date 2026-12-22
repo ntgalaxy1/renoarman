@@ -5,11 +5,12 @@ declare(strict_types=1);
  * RENOARMAN (رنوآرمان) — One-Time First-Run Admin Account Claim / Bootstrap
  * Route: POST /api/admin/auth/setup.php
  *
- * Atomically creates the initial hashed `admin_users` record ONLY when:
+ * Atomically creates the initial hashed `admin_users` record with unique `username`
+ * ONLY when:
  *   1) No `ADMIN_PASSCODE` env secret is configured, AND
  *   2) Zero rows exist in `admin_users`, AND
  *   3) Zero users have `role = 'admin'`.
- * Locks itself permanently once claimed.
+ * Permanently locks itself once claimed or when ADMIN_PASSCODE is configured.
  */
 
 require_once __DIR__ . '/../../db.php';
@@ -39,11 +40,23 @@ if (getServerEnv('ADMIN_PASSCODE', '') !== '') {
     ], 403);
 }
 
+$rawUsername = is_string($input['username'] ?? null) ? $input['username'] : '';
 $email = normalizeEmailInput($input['email'] ?? '');
+$username = normalizeAdminUsername(
+    $rawUsername !== '' ? $rawUsername : ($email !== '' ? explode('@', $email)[0] : '')
+);
 $fullName = normalizeTextInput($input['full_name'] ?? 'RENOARMAN Admin', 120);
 $password = is_string($input['password'] ?? null) ? $input['password'] : '';
 $confirmPassword = is_string($input['confirm_password'] ?? null) ? $input['confirm_password'] : '';
 
+$usernameErr = validateAdminUsername($username, $lang);
+if ($usernameErr !== null) {
+    sendJson(['ok' => false, 'success' => false, 'error' => $usernameErr], 422);
+}
+
+if ($email === '') {
+    $email = $username . '@renoarman.ir';
+}
 $emailErr = validateEmailField($email, $lang);
 if ($emailErr !== null) {
     sendJson(['ok' => false, 'success' => false, 'error' => $emailErr], 422);
@@ -82,8 +95,8 @@ try {
             'success' => false,
             'error' => trMsg(
                 $lang,
-                'حساب مدیر قبلاً ثبت شده است. لطفاً وارد شوید.',
-                'Yönetici hesabı zaten oluşturulmuş. Lütfen giriş yapın.',
+                'حساب مدیر قبلاً ثبت شده است. لطفاً با نام کاربری و رمز عبور وارد شوید.',
+                'Yönetici hesabı zaten oluşturulmuş. Lütfen kullanıcı adı ve şifrenizle giriş yapın.',
                 'An administrator account has already been initialized. Please sign in.'
             ),
         ], 409);
@@ -91,33 +104,45 @@ try {
 
     $hash = password_hash($password, PASSWORD_DEFAULT);
     $stmt = $pdo->prepare(
-        'INSERT INTO admin_users (email, full_name, password_hash, password_updated_at)
-         VALUES (:email, :full_name, :password_hash, CURRENT_TIMESTAMP)'
+        'INSERT INTO admin_users (username, email, full_name, password_hash, session_version, password_updated_at, last_login_at)
+         VALUES (:username, :email, :full_name, :password_hash, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)'
     );
     $stmt->execute([
+        ':username' => $username,
         ':email' => $email,
         ':full_name' => $fullName !== '' ? $fullName : 'RENOARMAN Admin',
         ':password_hash' => $hash,
     ]);
     $adminId = (int) $pdo->lastInsertId();
 
-    recordAdminLog($pdo, $email, 'admin_setup', 'auth', (string) $adminId, 'Initial administrator account claimed');
+    recordAdminLog(
+        $pdo,
+        $email,
+        'admin_setup',
+        'auth',
+        (string) $adminId,
+        'Initial administrator account claimed (' . $username . ')'
+    );
     $pdo->commit();
 
-    $token = issueAuthToken($adminId, $email, 'admin');
+    $token = issueAuthToken($adminId, $email, 'admin', $username, 1);
+    $csrfToken = deriveAdminCsrfToken($token);
+    setAdminSessionCookie($token, 86400);
 
     sendJson([
         'ok' => true,
         'success' => true,
         'token' => $token,
+        'csrf_token' => $csrfToken,
         'message' => trMsg(
             $lang,
-            'حساب مدیریت با موفقیت ایجاد و فعال شد.',
-            'Yönetici hesabı başarıyla oluşturuldu.',
-            'Administrator account created successfully.'
+            'حساب مدیریت با نام کاربری ' . $username . ' با موفقیت ایجاد و فعال شد.',
+            'Yönetici hesabı (' . $username . ') başarıyla oluşturuldu.',
+            'Administrator account (' . $username . ') created successfully.'
         ),
         'admin' => [
             'id' => $adminId,
+            'username' => $username,
             'email' => $email,
             'full_name' => $fullName !== '' ? $fullName : 'RENOARMAN Admin',
             'role' => 'admin',
@@ -126,6 +151,9 @@ try {
 } catch (Throwable $e) {
     if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
+    }
+    if ($e instanceof PDOException) {
+        sendSafeDatabaseExceptionResponse($e, $lang, 'api/admin/auth/setup.php');
     }
     error_log('[RENOARMAN api/admin/auth/setup.php] ' . $e->getMessage());
     sendJson([

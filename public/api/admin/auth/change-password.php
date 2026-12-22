@@ -5,10 +5,11 @@ declare(strict_types=1);
  * RENOARMAN (رنوآرمان) — Admin Password Change Endpoint
  * Route: POST /api/admin/auth/change-password.php
  *
- * Requires valid admin Bearer session, verifies current password, validates new
- * password strength & confirmation match, hashes via password_hash(..., PASSWORD_DEFAULT),
- * persists automatically to MySQL (`admin_users` / `users`), logs action, and
- * returns a refreshed session token.
+ * Requires valid admin session + CSRF verification, verifies current password,
+ * validates new password strength & confirmation match, updates `password_hash`
+ * with `password_hash(..., PASSWORD_DEFAULT)` atomically in MySQL, increments
+ * `session_version` to revoke older sessions, logs to `admin_logs`, and refreshes
+ * the HttpOnly/Secure/SameSite=Lax cookie + Bearer/CSRF tokens.
  */
 
 require_once __DIR__ . '/../../db.php';
@@ -76,18 +77,36 @@ if (hash_equals($currentPassword, $newPassword)) {
 try {
     $pdo = getDbConnection();
     $admin = requireAdminUser($pdo, $lang);
+    $adminId = (int) ($admin['id'] ?? 0);
+    $adminUsername = normalizeAdminUsername($admin['username'] ?? 'admin');
     $adminEmail = strtolower((string) ($admin['email'] ?? 'admin@renoarman.com'));
     $adminSource = (string) ($admin['source'] ?? 'users');
 
     $pdo->beginTransaction();
 
-    // Verify current password against the active admin credential source
     $verified = false;
     $existingAdminRow = null;
 
-    $adminStmt = $pdo->prepare('SELECT id, email, full_name, password_hash FROM admin_users WHERE email = :email LIMIT 1 FOR UPDATE');
-    $adminStmt->execute([':email' => $adminEmail]);
-    $existingAdminRow = $adminStmt->fetch();
+    if ($adminId > 0) {
+        $adminStmt = $pdo->prepare(
+            'SELECT id, username, email, full_name, password_hash, session_version
+             FROM admin_users
+             WHERE id = :id
+             LIMIT 1 FOR UPDATE'
+        );
+        $adminStmt->execute([':id' => $adminId]);
+        $existingAdminRow = $adminStmt->fetch();
+    }
+    if (!$existingAdminRow) {
+        $adminStmt = $pdo->prepare(
+            'SELECT id, username, email, full_name, password_hash, session_version
+             FROM admin_users
+             WHERE email = :email OR username = :username
+             LIMIT 1 FOR UPDATE'
+        );
+        $adminStmt->execute([':email' => $adminEmail, ':username' => $adminUsername]);
+        $existingAdminRow = $adminStmt->fetch();
+    }
 
     if ($existingAdminRow && password_verify($currentPassword, (string) $existingAdminRow['password_hash'])) {
         $verified = true;
@@ -122,20 +141,35 @@ try {
     $newHash = password_hash($newPassword, PASSWORD_DEFAULT);
 
     if ($existingAdminRow) {
+        $nextSessionVersion = max(1, (int) ($existingAdminRow['session_version'] ?? 1)) + 1;
         $upd = $pdo->prepare(
             'UPDATE admin_users
-             SET password_hash = :hash, password_updated_at = CURRENT_TIMESTAMP
+             SET password_hash = :hash,
+                 session_version = :sv,
+                 failed_login_attempts = 0,
+                 locked_until = NULL,
+                 password_updated_at = CURRENT_TIMESTAMP
              WHERE id = :id'
         );
-        $upd->execute([':hash' => $newHash, ':id' => (int) $existingAdminRow['id']]);
+        $upd->execute([
+            ':hash' => $newHash,
+            ':sv' => $nextSessionVersion,
+            ':id' => (int) $existingAdminRow['id'],
+        ]);
         $targetAdminId = (int) $existingAdminRow['id'];
+        $targetUsername = (string) $existingAdminRow['username'];
+        $targetEmail = (string) $existingAdminRow['email'];
     } else {
+        $nextSessionVersion = 1;
+        $targetUsername = $adminUsername !== '' ? $adminUsername : 'admin';
+        $targetEmail = $adminEmail;
         $ins = $pdo->prepare(
-            'INSERT INTO admin_users (email, full_name, password_hash, password_updated_at)
-             VALUES (:email, :full_name, :hash, CURRENT_TIMESTAMP)'
+            'INSERT INTO admin_users (username, email, full_name, password_hash, session_version, password_updated_at)
+             VALUES (:username, :email, :full_name, :hash, 1, CURRENT_TIMESTAMP)'
         );
         $ins->execute([
-            ':email' => $adminEmail,
+            ':username' => $targetUsername,
+            ':email' => $targetEmail,
             ':full_name' => (string) ($admin['full_name'] ?? 'RENOARMAN Admin'),
             ':hash' => $newHash,
         ]);
@@ -148,28 +182,41 @@ try {
          SET password_hash = :hash, password_updated_at = CURRENT_TIMESTAMP
          WHERE email = :email'
     );
-    $syncUserStmt->execute([':hash' => $newHash, ':email' => $adminEmail]);
+    $syncUserStmt->execute([':hash' => $newHash, ':email' => $targetEmail]);
 
-    recordAdminLog($pdo, $adminEmail, 'change_admin_password', 'auth', (string) $targetAdminId, 'Admin password changed and hashed');
+    recordAdminLog(
+        $pdo,
+        $targetEmail,
+        'change_admin_password',
+        'auth',
+        (string) $targetAdminId,
+        'Admin password changed, hashed, and older sessions revoked'
+    );
     $pdo->commit();
 
-    $freshToken = issueAuthToken($targetAdminId, $adminEmail, 'admin');
+    $freshToken = issueAuthToken($targetAdminId, $targetEmail, 'admin', $targetUsername, $nextSessionVersion);
+    $freshCsrf = deriveAdminCsrfToken($freshToken);
+    setAdminSessionCookie($freshToken, 86400);
 
     sendJson([
         'ok' => true,
         'success' => true,
         'token' => $freshToken,
+        'csrf_token' => $freshCsrf,
         'password_updated_at' => gmdate('c'),
         'message' => trMsg(
             $lang,
-            'رمز عبور پنل مدیریت با موفقیت تغییر یافت و نشست شما به‌روزرسانی شد.',
-            'Yönetici paneli şifresi başarıyla güncellendi ve oturumunuz yenilendi.',
-            'Admin password updated successfully and your session has been refreshed.'
+            'رمز عبور پنل مدیریت با موفقیت تغییر یافت و نشست‌های قبلی لغو شدند.',
+            'Yönetici paneli şifresi başarıyla güncellendi ve eski oturumlar sonlandırıldı.',
+            'Admin password updated successfully and older sessions have been invalidated.'
         ),
     ], 200);
 } catch (Throwable $e) {
     if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
+    }
+    if ($e instanceof PDOException) {
+        sendSafeDatabaseExceptionResponse($e, $lang, 'api/admin/auth/change-password.php');
     }
     error_log('[RENOARMAN api/admin/auth/change-password.php] ' . $e->getMessage());
     sendJson([

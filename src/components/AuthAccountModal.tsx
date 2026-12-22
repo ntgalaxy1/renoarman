@@ -475,6 +475,18 @@ export const AuthAccountModal: React.FC<AuthAccountModalProps> = ({
                           <span>·</span>
                           <span>{formatCurrencyAmount(tryVal, 'TRY', lang)}</span>
                         </div>
+                        <div
+                          dir="ltr"
+                          className="text-[10px] font-mono tabular-nums text-slate-500 text-end"
+                        >
+                          1 USD = {Math.round(order.exchangeRateIrt ?? currencyRates.usdToIrt).toLocaleString('en-US')} IRT · 1 TRY ={' '}
+                          {Math.round(
+                            order.exchangeRateTryIrt ??
+                              (order.exchangeRateIrt ?? currencyRates.usdToIrt) /
+                                Math.max(0.01, order.exchangeRateTry ?? currencyRates.usdToTry)
+                          ).toLocaleString('en-US')}{' '}
+                          IRT
+                        </div>
                       </div>
                     );
                   })}

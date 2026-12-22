@@ -1,23 +1,41 @@
-import { CurrencyCode, CurrencyRates, DeliveryMethod, Language, SparePart } from '../types/store';
+import {
+  CurrencyCode,
+  CurrencyRates,
+  DeliveryMethod,
+  Language,
+  RateMode,
+  SparePart,
+} from '../types/store';
 
-export const DEFAULT_USD_TO_IRT_RATE = 65000;
-export const DEFAULT_USD_TO_TRY_RATE = 34.5;
+export const DEFAULT_USD_TO_IRT_RATE = 298000;
+export const DEFAULT_USD_TO_TRY_RATE = 38.0;
+export const DEFAULT_TRY_TO_IRT_RATE = Number((DEFAULT_USD_TO_IRT_RATE / DEFAULT_USD_TO_TRY_RATE).toFixed(2));
 export const DEFAULT_IRT_TO_IRR_MULTIPLIER = 10;
+export const DEFAULT_BASE_CURRENCY: 'IRT' | 'USD' = 'IRT';
+export const DEFAULT_CACHE_TTL_SECONDS = 60;
 
 export const STANDARD_SHIPPING_USD = 12;
 export const EXPRESS_SHIPPING_USD = 18;
 export const FREE_SHIPPING_THRESHOLD_USD = 150;
 
 export const DEFAULT_CURRENCY_RATES: CurrencyRates = {
-  baseCurrency: 'USD',
+  baseCurrency: DEFAULT_BASE_CURRENCY,
+  rateMode: 'live',
   usdToIrt: DEFAULT_USD_TO_IRT_RATE,
   usdToIrr: DEFAULT_USD_TO_IRT_RATE * DEFAULT_IRT_TO_IRR_MULTIPLIER,
   usdToTry: DEFAULT_USD_TO_TRY_RATE,
+  tryToIrt: DEFAULT_TRY_TO_IRT_RATE,
+  tryToIrr: Number((DEFAULT_TRY_TO_IRT_RATE * DEFAULT_IRT_TO_IRR_MULTIPLIER).toFixed(2)),
   irtToIrr: DEFAULT_IRT_TO_IRR_MULTIPLIER,
+  marginPercent: 0,
+  cacheTtlSeconds: DEFAULT_CACHE_TTL_SECONDS,
+  source: 'live_feed',
+  cached: false,
+  fetchedAt: '2026-12-17T00:00:00Z',
   pricingNote: {
-    fa: 'قیمت‌گذاری شفاف بر پایه نرخ رسمی ارز فروشگاه (۱ دلار = ۶۵٬۰۰۰ تومان / ۶۵۰٬۰۰۰ ریال و ۳۴٫۵۰ لیر). قیمت‌های ثابت مدیریتی به‌صورت مشخص نمایش داده می‌شوند.',
-    tr: 'Şeffaf fiyatlandırma mağazanın güncel döviz kuruna göre hesaplanır (1 USD = 34,50 TRY · 65.000 IRT / 650.000 IRR). Yönetici sabit fiyatları açıkça belirtilir.',
-    en: 'Transparent pricing derived from official store exchange rates (1 USD = 65,000 IRT / 650,000 IRR · 34.50 TRY). Admin fixed currency overrides are explicitly labeled.',
+    fa: 'قیمت‌های دلاری ($) و لیر ترکیه (₺) به‌صورت لحظه‌ای از نرخ روز ارز محاسبه شده و هنگام ثبت سفارش در فاکتور تثبیت می‌شوند.',
+    tr: 'USD ($) ve Türk Lirası (₺) fiyatları güncel canlı döviz kurlarına göre anlık hesaplanır ve sipariş anında sabitlenir.',
+    en: 'USD ($) and Turkish Lira (₺) prices recalculate dynamically from live exchange rates and lock at checkout.',
   },
   updatedBy: 'system',
   updatedAt: '2026-12-17T00:00:00Z',
@@ -75,13 +93,41 @@ export function sanitizeCurrencyRates(raw?: Partial<CurrencyRates> | null): Curr
       ? Number(raw.usdToTry.toFixed(4))
       : DEFAULT_USD_TO_TRY_RATE;
   const irtToIrr = DEFAULT_IRT_TO_IRR_MULTIPLIER;
+  const tryToIrt = Number((usdToIrt / usdToTry).toFixed(2));
+  const tryToIrr = Number((tryToIrt * irtToIrr).toFixed(2));
+
+  const baseCurrency: 'IRT' | 'USD' =
+    raw?.baseCurrency === 'USD' ? 'USD' : 'IRT';
+
+  const rateMode: RateMode = raw?.rateMode === 'manual' ? 'manual' : 'live';
+
+  const marginPercent =
+    raw && typeof raw.marginPercent === 'number' && Number.isFinite(raw.marginPercent)
+      ? Math.max(-25, Math.min(50, Number(raw.marginPercent.toFixed(2))))
+      : 0;
+
+  const cacheTtlSeconds =
+    raw && typeof raw.cacheTtlSeconds === 'number' && Number.isFinite(raw.cacheTtlSeconds)
+      ? Math.max(30, Math.min(120, Math.round(raw.cacheTtlSeconds)))
+      : DEFAULT_CACHE_TTL_SECONDS;
+
+  const updatedAt = raw?.updatedAt || DEFAULT_CURRENCY_RATES.updatedAt;
+  const fetchedAt = raw?.fetchedAt || updatedAt;
 
   return {
-    baseCurrency: 'USD',
+    baseCurrency,
+    rateMode,
     usdToIrt,
     usdToIrr: usdToIrt * irtToIrr,
     usdToTry,
+    tryToIrt,
+    tryToIrr,
     irtToIrr,
+    marginPercent,
+    cacheTtlSeconds,
+    source: raw?.source || (rateMode === 'manual' ? 'manual_admin' : 'live_feed'),
+    cached: Boolean(raw?.cached),
+    fetchedAt,
     pricingNote: raw?.pricingNote
       ? {
           fa: raw.pricingNote.fa || DEFAULT_CURRENCY_RATES.pricingNote.fa,
@@ -90,7 +136,7 @@ export function sanitizeCurrencyRates(raw?: Partial<CurrencyRates> | null): Curr
         }
       : DEFAULT_CURRENCY_RATES.pricingNote,
     updatedBy: raw?.updatedBy || DEFAULT_CURRENCY_RATES.updatedBy,
-    updatedAt: raw?.updatedAt || DEFAULT_CURRENCY_RATES.updatedAt,
+    updatedAt,
   };
 }
 
@@ -101,40 +147,68 @@ export interface ResolvedPartPrices {
   tryAmount: number;
   isTomanOverride: boolean;
   isTryOverride: boolean;
+  isLiveConverted: boolean;
+  baseCurrency: 'IRT' | 'USD';
 }
 
 /**
- * Resolves exact unit pricing in all 4 supported display units (USD, IRT, IRR, TRY).
- * Uses explicit admin currency overrides when set and valid (> 0); otherwise computes
- * deterministically from base USD price and active official exchange rates.
+ * Resolves exact unit pricing in all 4 supported display units (USD, IRT, IRR, TRY)
+ * dynamically in real time from active live exchange rates:
+ *
+ * - In `'IRT'` base mode (default): Toman (`priceToman`) is the authoritative local reference price.
+ *   Both `USD = round2((irt / usdToIrt) * marginFactor)` and
+ *   `TRY = round2((irt / tryToIrt) * marginFactor)` recalculate immediately whenever
+ *   live `usdToIrt` (e.g., 1 USD = 298,000 IRT), `usdToTry`, or `tryToIrt` updates.
+ * - In `'USD'` base mode: USD (`priceUsd`) is the reference price.
+ *   `IRT = round(usd * usdToIrt * marginFactor)` and `TRY = round2(usd * usdToTry * marginFactor)`
+ *   recalculate immediately whenever live exchange rates update.
  */
 export function resolvePartPrices(
   part: Pick<SparePart, 'priceUsd' | 'priceToman' | 'priceTry'>,
   rates: CurrencyRates = DEFAULT_CURRENCY_RATES
 ): ResolvedPartPrices {
   const safeRates = sanitizeCurrencyRates(rates);
-  const usd = Number.isFinite(part.priceUsd) && part.priceUsd >= 0 ? Number(part.priceUsd.toFixed(2)) : 0;
-
-  const autoIrt = Math.round(usd * safeRates.usdToIrt);
-  const hasExplicitToman =
+  const storedUsd =
+    Number.isFinite(part.priceUsd) && part.priceUsd >= 0 ? Number(part.priceUsd.toFixed(2)) : 0;
+  const hasStoredToman =
     typeof part.priceToman === 'number' && Number.isFinite(part.priceToman) && part.priceToman > 0;
-  const irt = hasExplicitToman ? Math.round(part.priceToman as number) : autoIrt;
-  const irr = irt * safeRates.irtToIrr;
-  const isTomanOverride = hasExplicitToman && Math.abs(irt - autoIrt) >= 1000;
+  const marginFactor = Math.max(0.5, 1 + safeRates.marginPercent / 100);
 
-  const autoTry = Number((usd * safeRates.usdToTry).toFixed(2));
-  const hasExplicitTry =
-    typeof part.priceTry === 'number' && Number.isFinite(part.priceTry) && part.priceTry > 0;
-  const tryAmount = hasExplicitTry ? Number((part.priceTry as number).toFixed(2)) : autoTry;
-  const isTryOverride = hasExplicitTry && Math.abs(tryAmount - autoTry) >= 0.5;
+  if (safeRates.baseCurrency === 'USD') {
+    const usd = storedUsd;
+    const irt = Math.round(usd * safeRates.usdToIrt * marginFactor);
+    const irr = irt * safeRates.irtToIrr;
+    const tryAmount = Number((usd * safeRates.usdToTry * marginFactor).toFixed(2));
+
+    return {
+      usd,
+      irt,
+      irr,
+      tryAmount,
+      isTomanOverride: false,
+      isTryOverride: false,
+      isLiveConverted: true,
+      baseCurrency: 'USD',
+    };
+  }
+
+  // Default 'IRT' base mode: Toman is the reference, USD and TRY recalculate dynamically from live rates
+  const irt = hasStoredToman
+    ? Math.round(part.priceToman as number)
+    : Math.round(storedUsd * safeRates.usdToIrt);
+  const irr = irt * safeRates.irtToIrr;
+  const usd = Number(((irt / safeRates.usdToIrt) * marginFactor).toFixed(2));
+  const tryAmount = Number(((irt / safeRates.tryToIrt) * marginFactor).toFixed(2));
 
   return {
     usd,
     irt,
     irr,
     tryAmount,
-    isTomanOverride,
-    isTryOverride,
+    isTomanOverride: false,
+    isTryOverride: false,
+    isLiveConverted: true,
+    baseCurrency: 'IRT',
   };
 }
 
@@ -151,6 +225,19 @@ export function convertUsdAmount(
   return currency === 'IRR' ? irt * safeRates.irtToIrr : irt;
 }
 
+export function convertIrtAmount(
+  amountIrt: number,
+  currency: CurrencyCode,
+  rates: CurrencyRates = DEFAULT_CURRENCY_RATES
+): number {
+  const safeRates = sanitizeCurrencyRates(rates);
+  const irt = Number.isFinite(amountIrt) && amountIrt >= 0 ? Math.round(amountIrt) : 0;
+  if (currency === 'IRT') return irt;
+  if (currency === 'IRR') return irt * safeRates.irtToIrr;
+  if (currency === 'USD') return Number((irt / safeRates.usdToIrt).toFixed(2));
+  return Number((irt / safeRates.tryToIrt).toFixed(2));
+}
+
 export function formatCurrencyAmount(
   amount: number,
   currency: CurrencyCode,
@@ -159,7 +246,7 @@ export function formatCurrencyAmount(
   const safe = Number.isFinite(amount) ? amount : 0;
   if (currency === 'USD') {
     const formatted = safe.toLocaleString('en-US', {
-      minimumFractionDigits: Number.isInteger(safe) ? 0 : 2,
+      minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
     return `$${formatted}`;
@@ -167,7 +254,7 @@ export function formatCurrencyAmount(
   if (currency === 'TRY') {
     const locale = lang === 'tr' ? 'tr-TR' : 'en-US';
     const formatted = safe.toLocaleString(locale, {
-      minimumFractionDigits: Number.isInteger(safe) ? 0 : 2,
+      minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
     return lang === 'fa' ? `${formatted} لیر` : `₺${formatted}`;
@@ -185,6 +272,27 @@ export function formatCurrencyAmount(
     return `${rounded.toLocaleString('fa-IR')} تومان`;
   }
   return `${rounded.toLocaleString('en-US')} IRT`;
+}
+
+export function formatLiveRateSummary(rates: CurrencyRates, lang: Language): string {
+  const safe = sanitizeCurrencyRates(rates);
+  const usdIrtStr =
+    lang === 'fa'
+      ? Math.round(safe.usdToIrt).toLocaleString('fa-IR')
+      : Math.round(safe.usdToIrt).toLocaleString('en-US');
+  const tryIrtStr =
+    lang === 'fa'
+      ? Math.round(safe.tryToIrt).toLocaleString('fa-IR')
+      : Math.round(safe.tryToIrt).toLocaleString('en-US');
+  const usdTryStr = safe.usdToTry.toFixed(2);
+
+  if (lang === 'fa') {
+    return `۱ دلار = ${usdIrtStr} تومان · ۱ لیر = ${tryIrtStr} تومان · ۱ دلار = ${usdTryStr} لیر`;
+  }
+  if (lang === 'tr') {
+    return `1 USD = ${usdIrtStr} IRT · 1 TRY = ${tryIrtStr} IRT · 1 USD = ${usdTryStr} TRY`;
+  }
+  return `1 USD = ${usdIrtStr} IRT · 1 TRY = ${tryIrtStr} IRT · 1 USD = ${usdTryStr} TRY`;
 }
 
 export function formatPartPrimaryPrice(

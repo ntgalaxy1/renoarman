@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Globe,
   History,
   RefreshCw,
   Save,
@@ -15,8 +16,9 @@ import {
   Language,
   LocalizedText,
   PartPriceHistoryRecord,
+  RateMode,
 } from '../../types/store';
-import { formatCurrencyAmount } from '../../utils/currencyLogic';
+import { formatCurrencyAmount, resolvePartPrices } from '../../utils/currencyLogic';
 
 interface AdminCurrencyAndHistoryPanelProps {
   lang: Language;
@@ -26,10 +28,20 @@ interface AdminCurrencyAndHistoryPanelProps {
   priceHistorySearch: string;
   isLoading: boolean;
   onSaveCurrencyRates: (payload: {
+    baseCurrency?: 'IRT' | 'USD';
+    rateMode?: RateMode;
     usdToIrt: number;
     usdToTry: number;
+    marginPercent?: number;
+    cacheTtlSeconds?: number;
     pricingNote: LocalizedText;
   }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onRefreshLiveRates?: () => Promise<{
+    ok: boolean;
+    rates?: CurrencyRates;
+    message?: string;
+    error?: string;
+  }>;
   onSearchPriceHistory: (q: string) => void;
   onPagePriceHistory: (page: number) => void;
   onRefreshPriceHistory: () => void;
@@ -45,38 +57,79 @@ export const AdminCurrencyAndHistoryPanel: React.FC<AdminCurrencyAndHistoryPanel
   priceHistorySearch,
   isLoading,
   onSaveCurrencyRates,
+  onRefreshLiveRates,
   onSearchPriceHistory,
   onPagePriceHistory,
   onRefreshPriceHistory,
   onToast,
   onError,
 }) => {
+  const [baseCurrencyDraft, setBaseCurrencyDraft] = useState<'IRT' | 'USD'>(
+    currencyRates.baseCurrency === 'USD' ? 'USD' : 'IRT'
+  );
+  const [rateModeDraft, setRateModeDraft] = useState<RateMode>(
+    currencyRates.rateMode === 'manual' ? 'manual' : 'live'
+  );
   const [usdToIrtDraft, setUsdToIrtDraft] = useState(String(currencyRates.usdToIrt));
   const [usdToTryDraft, setUsdToTryDraft] = useState(String(currencyRates.usdToTry));
+  const [marginDraft, setMarginDraft] = useState(String(currencyRates.marginPercent ?? 0));
+  const [cacheTtlDraft, setCacheTtlDraft] = useState(String(currencyRates.cacheTtlSeconds ?? 60));
   const [noteFa, setNoteFa] = useState(currencyRates.pricingNote.fa);
   const [noteTr, setNoteTr] = useState(currencyRates.pricingNote.tr);
   const [noteEn, setNoteEn] = useState(currencyRates.pricingNote.en);
   const [savingRates, setSavingRates] = useState(false);
+  const [refreshingLive, setRefreshingLive] = useState(false);
 
   useEffect(() => {
+    setBaseCurrencyDraft(currencyRates.baseCurrency === 'USD' ? 'USD' : 'IRT');
+    setRateModeDraft(currencyRates.rateMode === 'manual' ? 'manual' : 'live');
     setUsdToIrtDraft(String(currencyRates.usdToIrt));
     setUsdToTryDraft(String(currencyRates.usdToTry));
+    setMarginDraft(String(currencyRates.marginPercent ?? 0));
+    setCacheTtlDraft(String(currencyRates.cacheTtlSeconds ?? 60));
     setNoteFa(currencyRates.pricingNote.fa);
     setNoteTr(currencyRates.pricingNote.tr);
     setNoteEn(currencyRates.pricingNote.en);
   }, [currencyRates]);
 
-  const parsedIrt = Math.max(0, Math.round(Number(usdToIrtDraft) || 0));
+  const parsedIrt = Math.max(1000, Math.round(Number(usdToIrtDraft) || 298000));
   const computedIrr = parsedIrt * 10;
-  const parsedTry = Math.max(0, Number(usdToTryDraft) || 0);
+  const parsedTry = Math.max(0.01, Number(usdToTryDraft) || 38);
+  const derivedTryToIrt = Number((parsedIrt / parsedTry).toFixed(2));
+  const parsedMargin = Math.max(-50, Math.min(100, Number(marginDraft) || 0));
+  const parsedTtl = Math.max(30, Math.min(300, Math.round(Number(cacheTtlDraft) || 60)));
+
+  const previewRates: CurrencyRates = {
+    ...currencyRates,
+    baseCurrency: baseCurrencyDraft,
+    rateMode: rateModeDraft,
+    usdToIrt: parsedIrt,
+    usdToIrr: computedIrr,
+    usdToTry: parsedTry,
+    tryToIrt: derivedTryToIrt,
+    tryToIrr: Math.round(derivedTryToIrt * 10),
+    marginPercent: parsedMargin,
+    cacheTtlSeconds: parsedTtl,
+  };
+
+  // Sample part preview at 1,170,000 IRT (or $100 in USD base mode)
+  const sampleIrt = 1170000;
+  const sampleConverted = resolvePartPrices(
+    { priceUsd: 100, priceToman: sampleIrt },
+    previewRates
+  );
 
   const handleSubmitRates = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingRates(true);
     try {
       const res = await onSaveCurrencyRates({
+        baseCurrency: baseCurrencyDraft,
+        rateMode: rateModeDraft,
         usdToIrt: Number(usdToIrtDraft),
         usdToTry: Number(usdToTryDraft),
+        marginPercent: parsedMargin,
+        cacheTtlSeconds: parsedTtl,
         pricingNote: {
           fa: noteFa.trim(),
           tr: noteTr.trim(),
@@ -89,10 +142,10 @@ export const AdminCurrencyAndHistoryPanel: React.FC<AdminCurrencyAndHistoryPanel
         onToast(
           res.message ||
             (lang === 'fa'
-              ? 'نرخ‌های تبدیل ارز در دیتابیس ذخیره شد.'
+              ? 'نرخ‌های لحظه‌ای تبدیل ارز در دیتابیس ذخیره شد.'
               : lang === 'tr'
-              ? 'Döviz kurları veritabanına kaydedildi.'
-              : 'Exchange rates saved to MySQL.')
+              ? 'Canlı döviz kurları veritabanına kaydedildi.'
+              : 'Live exchange rates saved to MySQL.')
         );
       }
     } finally {
@@ -100,9 +153,31 @@ export const AdminCurrencyAndHistoryPanel: React.FC<AdminCurrencyAndHistoryPanel
     }
   };
 
+  const handleForceFetchLive = async () => {
+    if (!onRefreshLiveRates) return;
+    setRefreshingLive(true);
+    try {
+      const res = await onRefreshLiveRates();
+      if (!res.ok) {
+        onError(res.error || 'Failed to fetch live exchange rates.');
+      } else {
+        onToast(
+          res.message ||
+            (lang === 'fa'
+              ? 'نرخ لحظه‌ای دلار و لیر با موفقیت به‌روزرسانی شد.'
+              : lang === 'tr'
+              ? 'Canlı USD ve TRY kurları yenilendi.'
+              : 'Live USD and TRY exchange rates refreshed.')
+        );
+      }
+    } finally {
+      setRefreshingLive(false);
+    }
+  };
+
   return (
     <div className="space-y-4 min-w-0">
-      {/* Live Official Tri-Currency Exchange Rates Card */}
+      {/* Live Tri-Currency Exchange Rates Engine Card */}
       <form
         onSubmit={handleSubmitRates}
         data-testid="admin-currency-rates-card"
@@ -114,37 +189,151 @@ export const AdminCurrencyAndHistoryPanel: React.FC<AdminCurrencyAndHistoryPanel
               <ArrowRightLeft className="w-4 h-4 text-[#F7C300] shrink-0" />
               <span>
                 {lang === 'fa'
-                  ? 'مدیریت نرخ رسمی ارز سه‌گانه (تومان/ریال، دلار، لیر)'
+                  ? 'موتور نرخ لحظه‌ای ارز سه‌گانه (تومان/ریال، دلار، لیر)'
                   : lang === 'tr'
-                  ? 'Resmi Üçlü Döviz Kuru Yönetimi (IRT/IRR, USD, TRY)'
-                  : 'Official Tri-Currency Exchange Rates (IRT/IRR, USD, TRY)'}
+                  ? 'Canlı Üçlü Döviz Kuru Motoru (IRT/IRR, USD, TRY)'
+                  : 'Live Tri-Currency Exchange Rate Engine (IRT/IRR, USD, TRY)'}
               </span>
             </h2>
             <p className="text-[11px] text-slate-400">
               {lang === 'fa'
-                ? 'تمامی قطعاتی که قیمت ثابت اختصاصی نداشته باشند به‌صورت خودکار و شفاف با این نرخ در فروشگاه محاسبه می‌شوند.'
+                ? 'قیمت‌های دلار ($) و لیر ترکیه (₺) در کل فروشگاه، سبد خرید و فاکتورها به‌صورت لحظه‌ای بر اساس این نرخ محاسبه می‌شوند.'
                 : lang === 'tr'
-                ? 'Sabit fiyat tanımlanmamış tüm parçalar mağazada bu resmi kur üzerinden şeffaf olarak hesaplanır.'
-                : 'All catalog items without fixed currency overrides automatically compute storefront IRT/IRR & TRY prices from these rates.'}
+                ? 'Mağaza, sepet ve faturalardaki USD ($) ve TRY (₺) fiyatları bu canlı kurlara göre anlık yeniden hesaplanır.'
+                : 'USD ($) and Turkish Lira (₺) prices across the storefront, cart, checkout, and invoices recalculate in real time from these rates.'}
             </p>
           </div>
 
-          <div
-            dir="ltr"
-            className="text-[11px] font-mono text-slate-400 flex items-center gap-1.5 shrink-0"
-          >
-            <Clock className="w-3.5 h-3.5 text-[#F7C300]" />
-            <span>
-              {currencyRates.updatedBy || 'system'} ·{' '}
-              {currencyRates.updatedAt
-                ? new Date(currencyRates.updatedAt).toLocaleString(
-                    lang === 'fa' ? 'fa-IR' : 'en-GB'
-                  )
-                : '—'}
-            </span>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div
+              dir="ltr"
+              className="text-[11px] font-mono text-slate-400 flex items-center gap-1.5"
+            >
+              <Globe className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="text-slate-200 font-bold">
+                {currencyRates.source || 'mysql_saved'}
+              </span>
+              <Clock className="w-3.5 h-3.5 text-[#F7C300] ms-1" />
+              <span>
+                {currencyRates.fetchedAt || currencyRates.updatedAt
+                  ? new Date(
+                      currencyRates.fetchedAt || currencyRates.updatedAt || ''
+                    ).toLocaleString(lang === 'fa' ? 'fa-IR' : 'en-GB')
+                  : '—'}
+              </span>
+            </div>
+
+            {onRefreshLiveRates && (
+              <button
+                type="button"
+                data-testid="admin-refresh-live-rates-btn"
+                onClick={handleForceFetchLive}
+                disabled={refreshingLive}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg btn-3d-dark text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-[#F7C300] ${refreshingLive ? 'animate-spin' : ''}`}
+                />
+                <span>
+                  {refreshingLive
+                    ? lang === 'fa'
+                      ? 'در حال استعلام...'
+                      : 'Fetching...'
+                    : lang === 'fa'
+                    ? 'استعلام نرخ لحظه‌ای'
+                    : lang === 'tr'
+                    ? 'Canlı Kur Çek'
+                    : 'Fetch Live Rates'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
+        {/* Mode, Base Currency, Margin & Cache TTL Row */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="rounded-xl bg-[#090C12] border border-slate-800 p-3 space-y-1.5">
+            <label htmlFor="admin-base-currency" className="block font-bold text-slate-200">
+              {lang === 'fa' ? 'ارز پایه قیمت‌گذاری' : 'Base Pricing Currency'}
+            </label>
+            <select
+              id="admin-base-currency"
+              data-testid="admin-base-currency-select"
+              value={baseCurrencyDraft}
+              onChange={(e) => setBaseCurrencyDraft(e.target.value === 'USD' ? 'USD' : 'IRT')}
+              className="w-full rounded-lg bg-[#111622] border border-slate-700 px-3 py-2 text-white font-bold focus:border-[#F7C300] focus:outline-none"
+            >
+              <option value="IRT">
+                {lang === 'fa'
+                  ? 'تومان (IRT) → محاسبه لحظه‌ای USD و TRY'
+                  : 'Toman (IRT) → Dynamic USD & TRY'}
+              </option>
+              <option value="USD">
+                {lang === 'fa'
+                  ? 'دلار (USD) → محاسبه لحظه‌ای IRT و TRY'
+                  : 'US Dollar (USD) → Dynamic IRT & TRY'}
+              </option>
+            </select>
+          </div>
+
+          <div className="rounded-xl bg-[#090C12] border border-slate-800 p-3 space-y-1.5">
+            <label htmlFor="admin-rate-mode" className="block font-bold text-slate-200">
+              {lang === 'fa' ? 'حالت نرخ‌گذاری' : 'Rate Sync Mode'}
+            </label>
+            <select
+              id="admin-rate-mode"
+              data-testid="admin-rate-mode-select"
+              value={rateModeDraft}
+              onChange={(e) => setRateModeDraft(e.target.value === 'manual' ? 'manual' : 'live')}
+              className="w-full rounded-lg bg-[#111622] border border-slate-700 px-3 py-2 text-white font-bold focus:border-[#F7C300] focus:outline-none"
+            >
+              <option value="live">
+                {lang === 'fa' ? 'خودکار / لحظه‌ای (Live FX + Cache)' : 'Live FX Sync + Cache'}
+              </option>
+              <option value="manual">
+                {lang === 'fa' ? 'نرخ ثابت دستی مدیر (Manual Override)' : 'Manual Admin Override'}
+              </option>
+            </select>
+          </div>
+
+          <div className="rounded-xl bg-[#090C12] border border-slate-800 p-3 space-y-1.5">
+            <label htmlFor="admin-rate-margin" className="block font-bold text-slate-200">
+              {lang === 'fa' ? 'حاشیه/کارمزد تبدیل (%)' : 'FX Spread / Margin (%)'}
+            </label>
+            <input
+              id="admin-rate-margin"
+              data-testid="admin-rate-margin-input"
+              type="number"
+              min={-50}
+              max={100}
+              step="any"
+              dir="ltr"
+              value={marginDraft}
+              onChange={(e) => setMarginDraft(e.target.value)}
+              className="w-full rounded-lg bg-[#111622] border border-slate-700 px-3 py-2 font-mono tabular-nums text-white focus:border-[#F7C300] focus:outline-none"
+            />
+          </div>
+
+          <div className="rounded-xl bg-[#090C12] border border-slate-800 p-3 space-y-1.5">
+            <label htmlFor="admin-rate-ttl" className="block font-bold text-slate-200">
+              {lang === 'fa' ? 'کش نرخ لحظه‌ای (ثانیه)' : 'Live Cache TTL (30–120s)'}
+            </label>
+            <input
+              id="admin-rate-ttl"
+              data-testid="admin-rate-ttl-input"
+              type="number"
+              min={30}
+              max={300}
+              step={1}
+              dir="ltr"
+              value={cacheTtlDraft}
+              onChange={(e) => setCacheTtlDraft(e.target.value)}
+              className="w-full rounded-lg bg-[#111622] border border-slate-700 px-3 py-2 font-mono tabular-nums text-white focus:border-[#F7C300] focus:outline-none"
+            />
+          </div>
+        </div>
+
+        {/* Core Exchange Rates & Live Sample Recalculation Preview */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
           <div className="rounded-xl bg-[#090C12] border border-slate-800 p-3 space-y-1.5">
             <label htmlFor="admin-rate-irt" className="block font-bold text-slate-200">
@@ -155,7 +344,7 @@ export const AdminCurrencyAndHistoryPanel: React.FC<AdminCurrencyAndHistoryPanel
               data-testid="admin-rate-irt-input"
               type="number"
               min={1000}
-              step={100}
+              step={1}
               dir="ltr"
               required
               value={usdToIrtDraft}
@@ -179,7 +368,7 @@ export const AdminCurrencyAndHistoryPanel: React.FC<AdminCurrencyAndHistoryPanel
               data-testid="admin-rate-try-input"
               type="number"
               min={1}
-              step="0.01"
+              step="any"
               dir="ltr"
               required
               value={usdToTryDraft}
@@ -187,18 +376,32 @@ export const AdminCurrencyAndHistoryPanel: React.FC<AdminCurrencyAndHistoryPanel
               className="w-full rounded-lg bg-[#111622] border border-slate-700 px-3 py-2 font-mono tabular-nums text-white focus:border-[#F7C300] focus:outline-none"
             />
             <div className="text-[11px] text-slate-400 font-mono tabular-nums" dir="ltr">
-              $100 = <span className="text-[#F7C300] font-bold">₺{(parsedTry * 100).toLocaleString('en-US', { maximumFractionDigits: 2 })}</span>
+              1 TRY ={' '}
+              <span className="text-sky-300 font-bold">
+                {Math.round(derivedTryToIrt).toLocaleString('en-US')} IRT
+              </span>
             </div>
           </div>
 
           <div className="rounded-xl bg-[#090C12] border border-slate-800 p-3 flex flex-col justify-between gap-2">
-            <div className="space-y-1">
+            <div className="space-y-1" data-testid="admin-live-recalc-preview">
               <div className="text-[11px] font-bold text-slate-400">
-                {lang === 'fa' ? 'پیش‌نمایش نوار شفافیت فروشگاه:' : 'Storefront Rate Preview:'}
+                {lang === 'fa'
+                  ? 'پیش‌نمایش لحظه‌ای (قطعه ۱,۱۷۰,۰۰۰ تومانی):'
+                  : 'Real-Time Sample (1,170,000 IRT Part):'}
               </div>
               <div dir="ltr" className="font-mono text-xs text-white font-bold tabular-nums">
-                1 USD = {parsedIrt.toLocaleString('en-US')} IRT · {computedIrr.toLocaleString('en-US')} IRR ·{' '}
-                {parsedTry.toFixed(2)} TRY
+                1 USD = {parsedIrt.toLocaleString('en-US')} IRT · 1 TRY ={' '}
+                {Math.round(derivedTryToIrt).toLocaleString('en-US')} IRT
+              </div>
+              <div dir="ltr" className="font-mono text-xs tabular-nums flex flex-wrap gap-2">
+                <span className="text-emerald-300 font-bold">
+                  ${sampleConverted.usd.toFixed(2)} USD
+                </span>
+                <span className="text-slate-600">|</span>
+                <span className="text-sky-300 font-bold">
+                  ₺{sampleConverted.tryAmount.toFixed(2)} TRY
+                </span>
               </div>
             </div>
             <button
@@ -214,10 +417,10 @@ export const AdminCurrencyAndHistoryPanel: React.FC<AdminCurrencyAndHistoryPanel
                     ? 'در حال ذخیره...'
                     : 'Saving...'
                   : lang === 'fa'
-                  ? 'ذخیره نرخ ارز در MySQL'
+                  ? 'ذخیره و اعمال آنی نرخ‌ها'
                   : lang === 'tr'
-                  ? 'Kurları MySQL’e Kaydet'
-                  : 'Save Exchange Rates'}
+                  ? 'Kurları Kaydet ve Uygula'
+                  : 'Save & Apply Live Rates'}
               </span>
             </button>
           </div>

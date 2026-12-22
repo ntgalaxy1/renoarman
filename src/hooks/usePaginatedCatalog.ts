@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CategoryRecord,
   Language,
   PaginatedCatalogQuery,
   PartCategoryId,
   RenaultModelId,
   SortOption,
   SparePart,
+  VehicleRecord,
 } from '../types/store';
 import { API_CONFIG, apiService } from '../services/apiService';
 import { mergeIncrementalParts } from '../utils/storeLogic';
@@ -19,6 +21,8 @@ export interface UsePaginatedCatalogParams {
   inStockOnly: boolean;
   sortBy: SortOption;
   catalog: SparePart[];
+  categories?: CategoryRecord[];
+  vehicles?: VehicleRecord[];
   pageSize?: number;
 }
 
@@ -43,7 +47,8 @@ export interface UsePaginatedCatalogState {
 /**
  * Manages paginated & incremental progressive catalog loading backed by the
  * lightweight two-tier client cache. Resets cleanly to page 1 whenever filters,
- * language, sort, or search query change, and guards against slow-network races.
+ * language, sort, search query, or vehicle/category active states change, and
+ * guards against slow-network races.
  */
 export function usePaginatedCatalog({
   lang,
@@ -53,17 +58,36 @@ export function usePaginatedCatalog({
   inStockOnly,
   sortBy,
   catalog,
+  categories,
+  vehicles,
   pageSize = API_CONFIG.CATALOG_PAGE_SIZE,
 }: UsePaginatedCatalogParams): UsePaginatedCatalogState {
   const safeLimit = Math.max(1, Math.min(48, Math.floor(pageSize || API_CONFIG.CATALOG_PAGE_SIZE)));
 
+  // Signature of active/inactive categories & vehicles so toggling either refreshes storefront immediately
+  const visibilitySignature = useMemo(() => {
+    const catSig = (categories || [])
+      .map((c) => `${c.id}:${c.parentId ?? 0}:${c.isActive ? '1' : '0'}`)
+      .join(',');
+    const vehSig = (vehicles || [])
+      .map((v) => `${v.id}:${v.isActive ? '1' : '0'}`)
+      .join(',');
+    return `${catSig}#${vehSig}`;
+  }, [categories, vehicles]);
+
   // Deterministic filter signature used to reset cleanly to page 1 on filter changes
   const filterSignature = useMemo(
     () =>
-      [lang, model, category, query.trim().toLowerCase(), inStockOnly ? '1' : '0', sortBy].join(
-        '|'
-      ),
-    [lang, model, category, query, inStockOnly, sortBy]
+      [
+        lang,
+        model,
+        category,
+        query.trim().toLowerCase(),
+        inStockOnly ? '1' : '0',
+        sortBy,
+        visibilitySignature,
+      ].join('|'),
+    [lang, model, category, query, inStockOnly, sortBy, visibilitySignature]
   );
 
   const [page, setPage] = useState(1);
@@ -96,6 +120,7 @@ export function usePaginatedCatalog({
   const activeRequestIdRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
   const prevFilterSigRef = useRef(filterSignature);
+  const prevVisibilitySigRef = useRef(visibilitySignature);
 
   const fetchSlice = useCallback(
     async (
@@ -159,6 +184,8 @@ export function usePaginatedCatalog({
       try {
         const res = await apiService.listPartsPage(reqQuery, {
           catalogOverride: catalog,
+          categoriesOverride: categories,
+          vehiclesOverride: vehicles,
           forceRefresh: mode === 'refresh',
           signal: controller?.signal,
         });
@@ -199,19 +226,25 @@ export function usePaginatedCatalog({
         }
       }
     },
-    [lang, query, model, category, inStockOnly, sortBy, safeLimit, catalog]
+    [lang, query, model, category, inStockOnly, sortBy, safeLimit, catalog, categories, vehicles]
   );
 
-  // Reset cleanly to page 1 whenever filters, search query, language, sort, or catalog changes
+  // Reset cleanly to page 1 whenever filters, search query, language, sort, visibility, or catalog changes
   useEffect(() => {
     const filterChanged = prevFilterSigRef.current !== filterSignature;
+    const visibilityChanged = prevVisibilitySigRef.current !== visibilitySignature;
     prevFilterSigRef.current = filterSignature;
+    prevVisibilitySigRef.current = visibilitySignature;
+
+    if (visibilityChanged) {
+      invalidateCatalogCache();
+    }
 
     if (filterChanged && page !== 1) {
       setPage(1);
     }
 
-    void fetchSlice(1, 'replace');
+    void fetchSlice(1, visibilityChanged ? 'refresh' : 'replace');
 
     return () => {
       if (abortControllerRef.current) {

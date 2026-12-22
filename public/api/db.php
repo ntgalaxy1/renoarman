@@ -49,15 +49,25 @@ function loadServerEnvFile(): void
     }
     $loaded = true;
 
-    // Look strictly OUTSIDE public/ (two levels above public/api/db.php)
-    // so database credentials, admin passcodes, and signing secrets are never web-accessible.
+    // Priority order: outside public_html first (/home/<user>/.env, addon domain parent, HOME),
+    // then .htaccess-protected public_html/.env (blocked via <FilesMatch "^\.env.*"> Require all denied).
     $candidates = [
         dirname(__DIR__, 2) . '/.env',
         dirname(__DIR__, 2) . '/.env.cpanel',
+        dirname(__DIR__, 3) . '/.env',
+        dirname(__DIR__, 3) . '/.env.cpanel',
     ];
+    $homeDir = $_SERVER['HOME'] ?? getenv('HOME');
+    if (is_string($homeDir) && $homeDir !== '') {
+        $candidates[] = rtrim($homeDir, '/\\') . '/.env';
+        $candidates[] = rtrim($homeDir, '/\\') . '/.env.cpanel';
+    }
+    $candidates[] = dirname(__DIR__, 1) . '/.env';
+    $candidates[] = dirname(__DIR__, 1) . '/.env.cpanel';
+    $candidates = array_values(array_unique($candidates));
 
     foreach ($candidates as $envPath) {
-        if (!is_file($envPath) || !is_readable($envPath)) {
+        if (!@is_file($envPath) || !@is_readable($envPath)) {
             continue;
         }
         $lines = @file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
@@ -65,7 +75,7 @@ function loadServerEnvFile(): void
             continue;
         }
         foreach ($lines as $line) {
-            $trimmed = trim($line);
+            $trimmed = trim((string) preg_replace('/^\xEF\xBB\xBF/', '', (string) $line));
             if ($trimmed === '' || str_starts_with($trimmed, '#') || !str_contains($trimmed, '=')) {
                 continue;
             }
@@ -130,10 +140,11 @@ if (!headers_sent()) {
     $requestOrigin = $_SERVER['HTTP_ORIGIN'] ?? '';
     if ($allowedOrigin !== '' && $allowedOrigin !== '*' && $requestOrigin === $allowedOrigin) {
         header('Access-Control-Allow-Origin: ' . $allowedOrigin);
+        header('Access-Control-Allow-Credentials: true');
         header('Vary: Origin');
     }
     header('Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS');
-    header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With');
+    header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-CSRF-Token');
 }
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
@@ -163,7 +174,17 @@ function getDbConnection(): PDO
     if (defined('PDO::MYSQL_ATTR_INIT_COMMAND')) {
         $options[PDO::MYSQL_ATTR_INIT_COMMAND] = 'SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci';
     }
-    $pdo = new PDO($dsn, $dbUser, $dbPass, $options);
+    try {
+        $pdo = new PDO($dsn, $dbUser, $dbPass, $options);
+    } catch (PDOException $e) {
+        $altHost = $host === 'localhost' ? '127.0.0.1' : ($host === '127.0.0.1' ? 'localhost' : '');
+        if ($altHost !== '' && ((int) $e->getCode() === 2002 || str_contains($e->getMessage(), '2002'))) {
+            $altDsn = sprintf('mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4', $altHost, $port, $dbName);
+            $pdo = new PDO($altDsn, $dbUser, $dbPass, $options);
+        } else {
+            throw $e;
+        }
+    }
 
     return $pdo;
 }
@@ -291,13 +312,19 @@ function ensureDatabaseSchema(PDO $pdo): void
 
         "CREATE TABLE IF NOT EXISTS admin_users (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            username VARCHAR(64) NOT NULL,
             email VARCHAR(191) NOT NULL,
             full_name VARCHAR(120) NOT NULL DEFAULT 'RENOARMAN Admin',
             password_hash VARCHAR(255) NOT NULL,
+            session_version INT UNSIGNED NOT NULL DEFAULT 1,
+            failed_login_attempts INT UNSIGNED NOT NULL DEFAULT 0,
+            locked_until DATETIME NULL DEFAULT NULL,
+            last_login_at TIMESTAMP NULL DEFAULT NULL,
             password_updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
+            UNIQUE KEY uniq_admin_users_username (username),
             UNIQUE KEY uniq_admin_users_email (email)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
@@ -324,6 +351,7 @@ function ensureDatabaseSchema(PDO $pdo): void
 
         "CREATE TABLE IF NOT EXISTS categories (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            parent_id BIGINT UNSIGNED NULL DEFAULT NULL,
             slug VARCHAR(120) NOT NULL,
             name_fa VARCHAR(160) NOT NULL,
             name_tr VARCHAR(160) NOT NULL,
@@ -339,7 +367,11 @@ function ensureDatabaseSchema(PDO $pdo): void
             updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
             UNIQUE KEY uniq_categories_slug (slug),
-            KEY idx_categories_active_sort (is_active, sort_order)
+            KEY idx_categories_parent_id (parent_id),
+            KEY idx_categories_active_sort (is_active, sort_order),
+            CONSTRAINT fk_categories_parent
+              FOREIGN KEY (parent_id) REFERENCES categories (id)
+              ON DELETE SET NULL ON UPDATE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
 
         "CREATE TABLE IF NOT EXISTS password_resets (
@@ -436,13 +468,19 @@ function ensureDatabaseSchema(PDO $pdo): void
 
         "CREATE TABLE IF NOT EXISTS currency_settings (
             id TINYINT UNSIGNED NOT NULL DEFAULT 1,
-            base_currency ENUM('USD','IRT','TRY') NOT NULL DEFAULT 'USD',
-            usd_to_irt_rate DECIMAL(14,2) NOT NULL DEFAULT 65000.00,
-            usd_to_try_rate DECIMAL(10,4) NOT NULL DEFAULT 34.5000,
+            base_currency ENUM('USD','IRT','TRY') NOT NULL DEFAULT 'IRT',
+            rate_mode ENUM('live','manual') NOT NULL DEFAULT 'live',
+            usd_to_irt_rate DECIMAL(14,2) NOT NULL DEFAULT 298000.00,
+            usd_to_try_rate DECIMAL(10,4) NOT NULL DEFAULT 38.0000,
+            try_to_irt_rate DECIMAL(14,2) NOT NULL DEFAULT 7842.11,
             irt_to_irr_multiplier TINYINT UNSIGNED NOT NULL DEFAULT 10,
-            pricing_note_fa VARCHAR(255) NOT NULL DEFAULT 'قیمت‌ها با نرخ رسمی روز فروشگاه محاسبه شده و در فاکتور نهایی تثبیت می‌شوند.',
-            pricing_note_tr VARCHAR(255) NOT NULL DEFAULT 'Fiyatlar güncel mağaza kuru ile şeffaf olarak hesaplanır ve siparişte sabitlenir.',
-            pricing_note_en VARCHAR(255) NOT NULL DEFAULT 'Prices are calculated transparently using live store rates and locked at checkout.',
+            margin_percent DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+            cache_ttl_seconds SMALLINT UNSIGNED NOT NULL DEFAULT 60,
+            live_source VARCHAR(64) NOT NULL DEFAULT 'live_feed',
+            live_fetched_at DATETIME DEFAULT NULL,
+            pricing_note_fa VARCHAR(255) NOT NULL DEFAULT 'قیمت‌ها به‌صورت لحظه‌ای از نرخ روز ارز (دلار و لیر) محاسبه شده و در فاکتور نهایی تثبیت می‌شوند.',
+            pricing_note_tr VARCHAR(255) NOT NULL DEFAULT 'USD ve TRY fiyatları güncel canlı döviz kuru üzerinden anlık hesaplanır ve siparişte sabitlenir.',
+            pricing_note_en VARCHAR(255) NOT NULL DEFAULT 'USD and TRY prices recalculate dynamically from live exchange rates and lock at checkout.',
             updated_by VARCHAR(191) NOT NULL DEFAULT 'system',
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -460,8 +498,10 @@ function ensureDatabaseSchema(PDO $pdo): void
             delivery_method ENUM('standard','express') NOT NULL DEFAULT 'standard',
             payment_method ENUM('online','cod','bank_transfer') NOT NULL DEFAULT 'online',
             currency_code ENUM('IRT','IRR','USD','TRY') NOT NULL DEFAULT 'IRT',
-            exchange_rate_irt DECIMAL(14,2) NOT NULL DEFAULT 65000.00,
-            exchange_rate_try DECIMAL(10,4) NOT NULL DEFAULT 34.5000,
+            exchange_rate_irt DECIMAL(14,2) NOT NULL DEFAULT 298000.00,
+            exchange_rate_try DECIMAL(10,4) NOT NULL DEFAULT 38.0000,
+            exchange_rate_try_irt DECIMAL(14,2) NOT NULL DEFAULT 7842.11,
+            rate_source VARCHAR(64) NOT NULL DEFAULT 'live_feed',
             tracking_code VARCHAR(80) DEFAULT NULL,
             subtotal DECIMAL(14,2) NOT NULL DEFAULT 0.00,
             shipping DECIMAL(14,2) NOT NULL DEFAULT 0.00,
@@ -590,6 +630,8 @@ function ensureDatabaseSchema(PDO $pdo): void
         if (!dbColumnExists($pdo, 'users', 'password_updated_at')) {
             $pdo->exec('ALTER TABLE users ADD COLUMN password_updated_at TIMESTAMP NULL DEFAULT NULL AFTER password_hash');
         }
+        // Non-destructive admin_users upgrades for username, session_version, lockout & last_login_at
+        ensureAdminAuthColumns($pdo);
         if (!dbColumnExists($pdo, 'orders', 'tracking_code')) {
             $pdo->exec('ALTER TABLE orders ADD COLUMN tracking_code VARCHAR(80) DEFAULT NULL AFTER payment_method');
         }
@@ -602,6 +644,9 @@ function ensureDatabaseSchema(PDO $pdo): void
         if (!dbColumnExists($pdo, 'vehicles', 'image_path')) {
             $pdo->exec('ALTER TABLE vehicles ADD COLUMN image_path VARCHAR(255) DEFAULT NULL AFTER engine_summary');
         }
+        if (!dbColumnExists($pdo, 'vehicles', 'is_active')) {
+            $pdo->exec('ALTER TABLE vehicles ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1 AFTER sort_order');
+        }
         if (!dbConstraintOrIndexExists($pdo, 'vehicles', 'idx_vehicles_active_sort')) {
             $pdo->exec('ALTER TABLE vehicles ADD KEY idx_vehicles_active_sort (is_active, sort_order)');
         }
@@ -609,6 +654,9 @@ function ensureDatabaseSchema(PDO $pdo): void
         // Migrate legacy categories columns cleanly
         if (dbColumnExists($pdo, 'categories', 'image_webp') && !dbColumnExists($pdo, 'categories', 'image_path')) {
             $pdo->exec('ALTER TABLE categories CHANGE COLUMN image_webp image_path VARCHAR(255) DEFAULT NULL');
+        }
+        if (!dbColumnExists($pdo, 'categories', 'parent_id')) {
+            $pdo->exec('ALTER TABLE categories ADD COLUMN parent_id BIGINT UNSIGNED NULL DEFAULT NULL AFTER id');
         }
         if (!dbColumnExists($pdo, 'categories', 'description_fa')) {
             $pdo->exec('ALTER TABLE categories ADD COLUMN description_fa TEXT NULL AFTER name_en');
@@ -619,9 +667,27 @@ function ensureDatabaseSchema(PDO $pdo): void
         if (!dbColumnExists($pdo, 'categories', 'description_en')) {
             $pdo->exec('ALTER TABLE categories ADD COLUMN description_en TEXT NULL AFTER description_tr');
         }
+        if (!dbColumnExists($pdo, 'categories', 'is_active')) {
+            $pdo->exec('ALTER TABLE categories ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1 AFTER sort_order');
+        }
         $pdo->exec('ALTER TABLE categories MODIFY COLUMN slug VARCHAR(120) NOT NULL');
+        if (!dbConstraintOrIndexExists($pdo, 'categories', 'idx_categories_parent_id')) {
+            $pdo->exec('ALTER TABLE categories ADD KEY idx_categories_parent_id (parent_id)');
+        }
         if (!dbConstraintOrIndexExists($pdo, 'categories', 'idx_categories_active_sort')) {
             $pdo->exec('ALTER TABLE categories ADD KEY idx_categories_active_sort (is_active, sort_order)');
+        }
+        if (!dbConstraintOrIndexExists($pdo, 'categories', 'fk_categories_parent')) {
+            try {
+                $pdo->exec(
+                    'ALTER TABLE categories
+                     ADD CONSTRAINT fk_categories_parent
+                     FOREIGN KEY (parent_id) REFERENCES categories (id)
+                     ON DELETE SET NULL ON UPDATE CASCADE'
+                );
+            } catch (Throwable $fkErr) {
+                error_log('[RENOARMAN ensureDatabaseSchema fk_categories_parent] ' . $fkErr->getMessage());
+            }
         }
 
         // Migrate legacy parts columns cleanly
@@ -685,10 +751,16 @@ function ensureDatabaseSchema(PDO $pdo): void
             $pdo->exec("ALTER TABLE orders ADD COLUMN currency_code ENUM('IRT','IRR','USD','TRY') NOT NULL DEFAULT 'IRT' AFTER payment_method");
         }
         if (!dbColumnExists($pdo, 'orders', 'exchange_rate_irt')) {
-            $pdo->exec('ALTER TABLE orders ADD COLUMN exchange_rate_irt DECIMAL(14,2) NOT NULL DEFAULT 65000.00 AFTER currency_code');
+            $pdo->exec('ALTER TABLE orders ADD COLUMN exchange_rate_irt DECIMAL(14,2) NOT NULL DEFAULT 298000.00 AFTER currency_code');
         }
         if (!dbColumnExists($pdo, 'orders', 'exchange_rate_try')) {
-            $pdo->exec('ALTER TABLE orders ADD COLUMN exchange_rate_try DECIMAL(10,4) NOT NULL DEFAULT 34.5000 AFTER exchange_rate_irt');
+            $pdo->exec('ALTER TABLE orders ADD COLUMN exchange_rate_try DECIMAL(10,4) NOT NULL DEFAULT 38.0000 AFTER exchange_rate_irt');
+        }
+        if (!dbColumnExists($pdo, 'orders', 'exchange_rate_try_irt')) {
+            $pdo->exec('ALTER TABLE orders ADD COLUMN exchange_rate_try_irt DECIMAL(14,2) NOT NULL DEFAULT 7842.11 AFTER exchange_rate_try');
+        }
+        if (!dbColumnExists($pdo, 'orders', 'rate_source')) {
+            $pdo->exec("ALTER TABLE orders ADD COLUMN rate_source VARCHAR(64) NOT NULL DEFAULT 'live_feed' AFTER exchange_rate_try_irt");
         }
         if (!dbColumnExists($pdo, 'orders', 'subtotal_irt')) {
             $pdo->exec('ALTER TABLE orders ADD COLUMN subtotal_irt BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER total');
@@ -732,16 +804,37 @@ function ensureDatabaseSchema(PDO $pdo): void
             $pdo->exec('ALTER TABLE payments ADD COLUMN amount_try DECIMAL(14,2) NOT NULL DEFAULT 0.00 AFTER amount_usd');
         }
 
+        // Upgrade currency_settings for live exchange-rate engine
+        if (!dbColumnExists($pdo, 'currency_settings', 'rate_mode')) {
+            $pdo->exec("ALTER TABLE currency_settings ADD COLUMN rate_mode ENUM('live','manual') NOT NULL DEFAULT 'live' AFTER base_currency");
+        }
+        if (!dbColumnExists($pdo, 'currency_settings', 'try_to_irt_rate')) {
+            $pdo->exec('ALTER TABLE currency_settings ADD COLUMN try_to_irt_rate DECIMAL(14,2) NOT NULL DEFAULT 7842.11 AFTER usd_to_try_rate');
+        }
+        if (!dbColumnExists($pdo, 'currency_settings', 'margin_percent')) {
+            $pdo->exec('ALTER TABLE currency_settings ADD COLUMN margin_percent DECIMAL(6,2) NOT NULL DEFAULT 0.00 AFTER irt_to_irr_multiplier');
+        }
+        if (!dbColumnExists($pdo, 'currency_settings', 'cache_ttl_seconds')) {
+            $pdo->exec('ALTER TABLE currency_settings ADD COLUMN cache_ttl_seconds SMALLINT UNSIGNED NOT NULL DEFAULT 60 AFTER margin_percent');
+        }
+        if (!dbColumnExists($pdo, 'currency_settings', 'live_source')) {
+            $pdo->exec("ALTER TABLE currency_settings ADD COLUMN live_source VARCHAR(64) NOT NULL DEFAULT 'live_feed' AFTER cache_ttl_seconds");
+        }
+        if (!dbColumnExists($pdo, 'currency_settings', 'live_fetched_at')) {
+            $pdo->exec('ALTER TABLE currency_settings ADD COLUMN live_fetched_at DATETIME DEFAULT NULL AFTER live_source');
+        }
+
         // Ensure default singleton currency_settings row exists
         $pdo->exec(
             "INSERT IGNORE INTO currency_settings (
-                id, base_currency, usd_to_irt_rate, usd_to_try_rate, irt_to_irr_multiplier,
+                id, base_currency, rate_mode, usd_to_irt_rate, usd_to_try_rate, try_to_irt_rate,
+                irt_to_irr_multiplier, margin_percent, cache_ttl_seconds, live_source,
                 pricing_note_fa, pricing_note_tr, pricing_note_en, updated_by
              ) VALUES (
-                1, 'USD', 65000.00, 34.5000, 10,
-                'قیمت‌ها با نرخ رسمی روز فروشگاه محاسبه شده و در فاکتور نهایی تثبیت می‌شوند.',
-                'Fiyatlar güncel mağaza kuru ile şeffaf olarak hesaplanır ve siparişte sabitlenir.',
-                'Prices are calculated transparently using live store rates and locked at checkout.',
+                1, 'IRT', 'live', 298000.00, 38.0000, 7842.11, 10, 0.00, 60, 'live_feed',
+                'قیمت‌ها به‌صورت لحظه‌ای از نرخ روز ارز (دلار و لیر) محاسبه شده و در فاکتور نهایی تثبیت می‌شوند.',
+                'USD ve TRY fiyatları güncel canlı döviz kuru üzerinden anlık hesaplanır ve siparişte sabitlenir.',
+                'USD and TRY prices recalculate dynamically from live exchange rates and lock at checkout.',
                 'system'
              )"
         );
@@ -966,11 +1059,109 @@ function seedInitialCatalogIfEmpty(PDO $pdo): void
 }
 
 /**
+ * Idempotently upgrades pre-existing `admin_users` tables on all MySQL 5.6/5.7/8.x
+ * and MariaDB 10.x/11.x hosts without using MySQL 8-only SQL functions like REGEXP_REPLACE.
+ * Each ALTER TABLE runs in its own isolated try/catch so one already-applied or
+ * legacy edge case can never block adding username, session_version, or lockout columns.
+ */
+function ensureAdminAuthColumns(PDO $pdo): void
+{
+    static $checked = false;
+    if ($checked) {
+        return;
+    }
+    $checked = true;
+
+    try {
+        $pdo->exec(
+            "CREATE TABLE IF NOT EXISTS admin_users (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                username VARCHAR(64) NOT NULL,
+                email VARCHAR(191) NOT NULL,
+                full_name VARCHAR(120) NOT NULL DEFAULT 'RENOARMAN Admin',
+                password_hash VARCHAR(255) NOT NULL,
+                session_version INT UNSIGNED NOT NULL DEFAULT 1,
+                failed_login_attempts INT UNSIGNED NOT NULL DEFAULT 0,
+                locked_until DATETIME NULL DEFAULT NULL,
+                last_login_at TIMESTAMP NULL DEFAULT NULL,
+                password_updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                PRIMARY KEY (id),
+                UNIQUE KEY uniq_admin_users_username (username),
+                UNIQUE KEY uniq_admin_users_email (email)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        );
+    } catch (Throwable $e) {
+        error_log('[RENOARMAN ensureAdminAuthColumns create] ' . $e->getMessage());
+    }
+
+    $columnMigrations = [
+        ['username', "ALTER TABLE admin_users ADD COLUMN username VARCHAR(64) NOT NULL DEFAULT '' AFTER id"],
+        ['session_version', 'ALTER TABLE admin_users ADD COLUMN session_version INT UNSIGNED NOT NULL DEFAULT 1 AFTER password_hash'],
+        ['failed_login_attempts', 'ALTER TABLE admin_users ADD COLUMN failed_login_attempts INT UNSIGNED NOT NULL DEFAULT 0 AFTER session_version'],
+        ['locked_until', 'ALTER TABLE admin_users ADD COLUMN locked_until DATETIME NULL DEFAULT NULL AFTER failed_login_attempts'],
+        ['last_login_at', 'ALTER TABLE admin_users ADD COLUMN last_login_at TIMESTAMP NULL DEFAULT NULL AFTER locked_until'],
+        ['password_updated_at', 'ALTER TABLE admin_users ADD COLUMN password_updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP AFTER last_login_at'],
+    ];
+
+    foreach ($columnMigrations as [$colName, $alterSql]) {
+        try {
+            if (!dbColumnExists($pdo, 'admin_users', $colName)) {
+                $pdo->exec($alterSql);
+            }
+        } catch (Throwable $e) {
+            error_log('[RENOARMAN ensureAdminAuthColumns ' . $colName . '] ' . $e->getMessage());
+        }
+    }
+
+    // Pure PHP backfill for any legacy admin_users rows with empty username (compatible with MySQL 5.6+ & MariaDB)
+    try {
+        $rows = $pdo->query("SELECT id, email, username FROM admin_users WHERE username = '' OR username IS NULL")->fetchAll();
+        if (is_array($rows) && count($rows) > 0) {
+            $used = [];
+            $existingRows = $pdo->query("SELECT username FROM admin_users WHERE username <> '' AND username IS NOT NULL")->fetchAll();
+            foreach ($existingRows as $er) {
+                $used[strtolower((string) ($er['username'] ?? ''))] = true;
+            }
+            $upd = $pdo->prepare('UPDATE admin_users SET username = :uname WHERE id = :id');
+            foreach ($rows as $r) {
+                $id = (int) ($r['id'] ?? 0);
+                $email = strtolower(trim((string) ($r['email'] ?? '')));
+                $localPart = explode('@', $email)[0] ?? '';
+                $base = preg_replace('/[^a-z0-9._-]+/', '', strtolower($localPart)) ?: 'admin';
+                $base = ltrim($base, '._-') ?: 'admin';
+                if (strlen($base) < 3) {
+                    $base = 'admin';
+                }
+                $candidate = substr($base, 0, 56);
+                if (isset($used[$candidate])) {
+                    $candidate = substr($base, 0, 50) . '_' . max(1, $id);
+                }
+                $used[$candidate] = true;
+                $upd->execute([':uname' => $candidate, ':id' => $id]);
+            }
+        }
+    } catch (Throwable $e) {
+        error_log('[RENOARMAN ensureAdminAuthColumns backfill] ' . $e->getMessage());
+    }
+
+    try {
+        if (!dbConstraintOrIndexExists($pdo, 'admin_users', 'uniq_admin_users_username')) {
+            $pdo->exec('ALTER TABLE admin_users ADD UNIQUE KEY uniq_admin_users_username (username)');
+        }
+    } catch (Throwable $e) {
+        error_log('[RENOARMAN ensureAdminAuthColumns uniq_username] ' . $e->getMessage());
+    }
+}
+
+/**
  * Backward-compatible alias called across all /api/* and /api/admin/* endpoints.
  */
 function ensureAdminSchema(PDO $pdo): void
 {
     ensureDatabaseSchema($pdo);
+    ensureAdminAuthColumns($pdo);
 }
 
 function recordAdminLog(
@@ -1297,8 +1488,204 @@ function getSigningSecret(): string
     return hash('sha256', __FILE__ . '|' . getServerEnv('DB_USER', 'renoarman') . '|' . php_uname('n'));
 }
 
-function issueAuthToken(int $userId, string $email, string $role = 'customer'): string
+const RENOARMAN_ADMIN_SESSION_COOKIE = 'renoarman_admin_session';
+const RENOARMAN_ADMIN_MAX_FAILED_ATTEMPTS = 5;
+const RENOARMAN_ADMIN_LOCKOUT_SECONDS = 900; // 15 minutes
+
+function normalizeAdminUsername(mixed $value): string
 {
+    $raw = is_string($value) ? trim(strtolower($value)) : '';
+    $raw = preg_replace('/[\x00-\x1F\x7F]/u', '', $raw) ?? '';
+    return mb_substr($raw, 0, 64, 'UTF-8');
+}
+
+function validateAdminUsername(string $username, string $lang): ?string
+{
+    if ($username === '' || strlen($username) < 3 || strlen($username) > 64) {
+        return trMsg(
+            $lang,
+            'نام کاربری مدیر باید بین ۳ تا ۶۴ کاراکتر باشد.',
+            'Yönetici kullanıcı adı 3 ile 64 karakter arasında olmalıdır.',
+            'Admin username must be between 3 and 64 characters.'
+        );
+    }
+    if (!preg_match('/^[a-z0-9][a-z0-9._-]{2,63}$/', $username)) {
+        return trMsg(
+            $lang,
+            'نام کاربری مدیر فقط می‌تواند شامل حروف کوچک انگلیسی، اعداد، نقطه، خط تیره و زیرخط باشد.',
+            'Kullanıcı adı yalnızca küçük harf, rakam, nokta, tire ve alt çizgi içerebilir.',
+            'Username may only contain lowercase letters, digits, dots, hyphens, and underscores.'
+        );
+    }
+    return null;
+}
+
+function isHttpsRequest(): bool
+{
+    if (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off') {
+        return true;
+    }
+    if (strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https') {
+        return true;
+    }
+    return ((int) ($_SERVER['SERVER_PORT'] ?? 0)) === 443;
+}
+
+function getClientIpAddress(): string
+{
+    $remote = trim((string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0'));
+    return substr(preg_replace('/[^0-9a-fA-F:.,]/', '', $remote) ?? '0.0.0.0', 0, 64);
+}
+
+function deriveAdminCsrfToken(string $sessionToken): string
+{
+    return hash_hmac('sha256', 'renoarman-admin-csrf:' . $sessionToken, getSigningSecret());
+}
+
+function setAdminSessionCookie(string $sessionToken, int $ttlSeconds = 86400): void
+{
+    if (headers_sent()) {
+        return;
+    }
+    setcookie(RENOARMAN_ADMIN_SESSION_COOKIE, $sessionToken, [
+        'expires' => time() + max(300, $ttlSeconds),
+        'path' => '/',
+        'secure' => isHttpsRequest(),
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+}
+
+function clearAdminSessionCookie(): void
+{
+    if (headers_sent()) {
+        return;
+    }
+    setcookie(RENOARMAN_ADMIN_SESSION_COOKIE, '', [
+        'expires' => time() - 3600,
+        'path' => '/',
+        'secure' => isHttpsRequest(),
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+}
+
+function getAdminRateLimitFilePath(string $bucketKey): string
+{
+    $candidates = [];
+    $sysTmp = @sys_get_temp_dir();
+    if (is_string($sysTmp) && $sysTmp !== '') {
+        $candidates[] = rtrim($sysTmp, '/\\') . DIRECTORY_SEPARATOR . 'renoarman_admin_ratelimit';
+    }
+    $candidates[] = __DIR__ . DIRECTORY_SEPARATOR . '.cache' . DIRECTORY_SEPARATOR . 'ratelimit';
+
+    foreach ($candidates as $dir) {
+        if (!@is_dir($dir)) {
+            @mkdir($dir, 0700, true);
+        }
+        if (@is_dir($dir) && @is_writable($dir)) {
+            return $dir . DIRECTORY_SEPARATOR . hash('sha256', $bucketKey) . '.json';
+        }
+    }
+    return '';
+}
+
+function checkAdminLoginRateLimit(string $identifier, string $lang): void
+{
+    $ip = getClientIpAddress();
+    $buckets = ['ip:' . $ip];
+    if ($identifier !== '') {
+        $buckets[] = 'id:' . strtolower($identifier) . '|' . $ip;
+    }
+    $now = time();
+    foreach ($buckets as $bucket) {
+        $path = getAdminRateLimitFilePath($bucket);
+        if ($path === '' || !@is_file($path)) {
+            continue;
+        }
+        $raw = @file_get_contents($path);
+        $data = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($data)) {
+            continue;
+        }
+        $lockedUntil = (int) ($data['locked_until'] ?? 0);
+        if ($lockedUntil > $now) {
+            $retrySec = max(1, $lockedUntil - $now);
+            $retryMin = (int) ceil($retrySec / 60);
+            if (!headers_sent()) {
+                header('Retry-After: ' . $retrySec);
+            }
+            sendJson([
+                'ok' => false,
+                'success' => false,
+                'retry_after_seconds' => $retrySec,
+                'error' => trMsg(
+                    $lang,
+                    'تعداد تلاش‌های ناموفق ورود بیش از حد مجاز است. لطفاً ' . $retryMin . ' دقیقه دیگر دوباره تلاش کنید.',
+                    'Çok fazla başarısız giriş denemesi. Lütfen ' . $retryMin . ' dakika sonra tekrar deneyin.',
+                    'Too many failed login attempts. Please wait ' . $retryMin . ' minute(s) before trying again.'
+                ),
+            ], 429);
+        }
+    }
+}
+
+function recordAdminLoginFailure(string $identifier): void
+{
+    $ip = getClientIpAddress();
+    $buckets = ['ip:' . $ip];
+    if ($identifier !== '') {
+        $buckets[] = 'id:' . strtolower($identifier) . '|' . $ip;
+    }
+    $now = time();
+    foreach ($buckets as $bucket) {
+        $path = getAdminRateLimitFilePath($bucket);
+        if ($path === '') {
+            continue;
+        }
+        $data = ['attempts' => 0, 'window_start' => $now, 'locked_until' => 0];
+        if (@is_file($path)) {
+            $raw = @file_get_contents($path);
+            $decoded = is_string($raw) ? json_decode($raw, true) : null;
+            if (is_array($decoded)) {
+                $data = array_merge($data, $decoded);
+            }
+        }
+        if (($now - (int) $data['window_start']) > RENOARMAN_ADMIN_LOCKOUT_SECONDS) {
+            $data['attempts'] = 0;
+            $data['window_start'] = $now;
+            $data['locked_until'] = 0;
+        }
+        $data['attempts'] = (int) $data['attempts'] + 1;
+        if ($data['attempts'] >= RENOARMAN_ADMIN_MAX_FAILED_ATTEMPTS) {
+            $data['locked_until'] = $now + RENOARMAN_ADMIN_LOCKOUT_SECONDS;
+        }
+        @file_put_contents($path, (string) json_encode($data), LOCK_EX);
+    }
+}
+
+function clearAdminLoginFailures(string $identifier): void
+{
+    $ip = getClientIpAddress();
+    $buckets = ['ip:' . $ip];
+    if ($identifier !== '') {
+        $buckets[] = 'id:' . strtolower($identifier) . '|' . $ip;
+    }
+    foreach ($buckets as $bucket) {
+        $path = getAdminRateLimitFilePath($bucket);
+        if ($path !== '' && @is_file($path)) {
+            @unlink($path);
+        }
+    }
+}
+
+function issueAuthToken(
+    int $userId,
+    string $email,
+    string $role = 'customer',
+    string $username = '',
+    int $sessionVersion = 1
+): string {
     $normalizedRole = $role === 'admin' ? 'admin' : 'customer';
     $payload = [
         'sub' => $userId,
@@ -1307,19 +1694,27 @@ function issueAuthToken(int $userId, string $email, string $role = 'customer'): 
         'iat' => time(),
         'exp' => time() + ($normalizedRole === 'admin' ? 86400 : 86400 * 7),
     ];
+    if ($normalizedRole === 'admin') {
+        $payload['uname'] = normalizeAdminUsername($username !== '' ? $username : explode('@', strtolower($email))[0]);
+        $payload['sv'] = max(1, $sessionVersion);
+        try {
+            $payload['jti'] = bin2hex(random_bytes(8));
+        } catch (Throwable $e) {
+            $payload['jti'] = substr(hash('sha256', uniqid((string) mt_rand(), true)), 0, 16);
+        }
+    }
     $b64 = rtrim(strtr(base64_encode((string) json_encode($payload)), '+/', '-_'), '=');
     $sig = hash_hmac('sha256', $b64, getSigningSecret());
     return $b64 . '.' . $sig;
 }
 
-function verifyAuthToken(): ?array
+function verifyRawSignedToken(string $rawToken): ?array
 {
-    $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? ($_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
-    if (!preg_match('/^Bearer\s+([A-Za-z0-9\-_]+\.[a-f0-9]{64})$/i', trim($authHeader), $matches)) {
+    $trimmed = trim($rawToken);
+    if (!preg_match('/^([A-Za-z0-9\-_]+\.[a-f0-9]{64})$/i', $trimmed)) {
         return null;
     }
-
-    [$b64, $sig] = explode('.', $matches[1], 2);
+    [$b64, $sig] = explode('.', $trimmed, 2);
     $expected = hash_hmac('sha256', $b64, getSigningSecret());
     if (!hash_equals($expected, strtolower($sig))) {
         return null;
@@ -1341,7 +1736,103 @@ function verifyAuthToken(): ?array
         return null;
     }
 
+    $data['_token'] = $trimmed;
     return $data;
+}
+
+function verifyAuthToken(): ?array
+{
+    $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? ($_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
+    if (preg_match('/^Bearer\s+([A-Za-z0-9\-_]+\.[a-f0-9]{64})$/i', trim($authHeader), $matches)) {
+        $data = verifyRawSignedToken($matches[1]);
+        if ($data !== null) {
+            $data['_via_cookie'] = false;
+            return $data;
+        }
+    }
+
+    $cookieToken = $_COOKIE[RENOARMAN_ADMIN_SESSION_COOKIE] ?? '';
+    if (is_string($cookieToken) && $cookieToken !== '') {
+        $data = verifyRawSignedToken($cookieToken);
+        if ($data !== null && ($data['role'] ?? '') === 'admin') {
+            $data['_via_cookie'] = true;
+            return $data;
+        }
+    }
+
+    return null;
+}
+
+function isSameOriginAdminRequest(): bool
+{
+    $host = strtolower(trim((string) ($_SERVER['HTTP_X_FORWARDED_HOST'] ?? ($_SERVER['HTTP_HOST'] ?? ''))));
+    if ($host === '') {
+        return false;
+    }
+    $origin = trim((string) ($_SERVER['HTTP_ORIGIN'] ?? ''));
+    if ($origin !== '') {
+        $parsedHost = strtolower((string) parse_url($origin, PHP_URL_HOST));
+        $parsedPort = parse_url($origin, PHP_URL_PORT);
+        $originHostPort = $parsedPort ? ($parsedHost . ':' . $parsedPort) : $parsedHost;
+        $allowedOrigin = getServerEnv('ALLOWED_ORIGIN', '');
+        if ($allowedOrigin !== '' && $origin === $allowedOrigin) {
+            return true;
+        }
+        return $originHostPort === $host || $parsedHost === preg_replace('/:\d+$/', '', $host);
+    }
+    $referer = trim((string) ($_SERVER['HTTP_REFERER'] ?? ''));
+    if ($referer !== '') {
+        $refHost = strtolower((string) parse_url($referer, PHP_URL_HOST));
+        return $refHost === preg_replace('/:\d+$/', '', $host);
+    }
+    return false;
+}
+
+function verifyAdminCsrfForMutation(array $claims, string $lang): void
+{
+    $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+    if (in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
+        return;
+    }
+
+    $rawToken = (string) ($claims['_token'] ?? '');
+    $expectedCsrf = $rawToken !== '' ? deriveAdminCsrfToken($rawToken) : '';
+    $providedCsrf = trim((string) ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ''));
+
+    if ($providedCsrf !== '' && $expectedCsrf !== '') {
+        if (hash_equals($expectedCsrf, $providedCsrf)) {
+            return;
+        }
+        sendJson([
+            'ok' => false,
+            'success' => false,
+            'error' => trMsg(
+                $lang,
+                'توکن امنیتی CSRF نامعتبر است. لطفاً صفحه را تازه‌سازی کنید.',
+                'Geçersiz CSRF güvenlik belirteci. Lütfen sayfayı yenileyin.',
+                'Invalid CSRF security token. Please refresh and try again.'
+            ),
+        ], 403);
+    }
+
+    // If authenticated via cookie without an explicit X-CSRF-Token header, require both
+    // custom X-Requested-With header AND matching same-origin Origin/Referer.
+    if (!empty($claims['_via_cookie'])) {
+        $xrw = strtolower(trim((string) ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')));
+        if ($xrw === 'xmlhttprequest' && isSameOriginAdminRequest()) {
+            return;
+        }
+        sendJson([
+            'ok' => false,
+            'success' => false,
+            'error' => trMsg(
+                $lang,
+                'درخواست فاقد تاییدیه امنیتی CSRF معتبر است.',
+                'İstek geçerli CSRF doğrulamasından geçemedi.',
+                'CSRF verification failed for cookie-authenticated admin request.'
+            ),
+        ], 403);
+    }
 }
 
 function requireAuthenticatedUser(PDO $pdo, string $lang): array
@@ -1395,21 +1886,28 @@ function requireAdminUser(PDO $pdo, string $lang): array
             'success' => false,
             'error' => trMsg(
                 $lang,
-                'احراز هویت مدیر انجام نشده است. لطفاً وارد پنل مدیریت شوید.',
-                'Yönetici kimlik doğrulaması gerekli. Lütfen yönetici paneline giriş yapın.',
-                'Admin authentication required. Please sign in to the admin console.'
+                'احراز هویت مدیر انجام نشده است. لطفاً با نام کاربری و رمز عبور وارد پنل مدیریت شوید.',
+                'Yönetici kimlik doğrulaması gerekli. Lütfen kullanıcı adı ve şifre ile giriş yapın.',
+                'Admin authentication required. Please sign in with your admin username and password.'
             ),
         ], 401);
     }
 
+    verifyAdminCsrfForMutation($claims, $lang);
+
     $sub = (int) $claims['sub'];
     $claimRole = (string) ($claims['role'] ?? 'customer');
     $claimEmail = strtolower((string) ($claims['email'] ?? ''));
+    $claimUsername = normalizeAdminUsername($claims['uname'] ?? '');
+    $claimSessionVersion = (int) ($claims['sv'] ?? 1);
+    $rawToken = (string) ($claims['_token'] ?? '');
+    $csrfToken = $rawToken !== '' ? deriveAdminCsrfToken($rawToken) : '';
 
     ensureDatabaseSchema($pdo);
 
     if ($sub === 0 && $claimRole === 'admin') {
         if (getServerEnv('ADMIN_PASSCODE', '') === '') {
+            clearAdminSessionCookie();
             sendJson([
                 'ok' => false,
                 'success' => false,
@@ -1423,32 +1921,78 @@ function requireAdminUser(PDO $pdo, string $lang): array
         }
         return [
             'id' => 0,
+            'username' => $claimUsername !== '' ? $claimUsername : 'admin',
             'email' => $claimEmail !== '' ? $claimEmail : 'admin@renoarman.com',
             'full_name' => 'RENOARMAN Admin',
             'role' => 'admin',
             'source' => 'passcode',
+            'session_version' => 1,
+            'csrf_token' => $csrfToken,
         ];
     }
 
-    if ($claimRole === 'admin' && $claimEmail !== '') {
+    if ($claimRole === 'admin' && ($sub > 0 || $claimEmail !== '' || $claimUsername !== '')) {
         try {
-            $adminStmt = $pdo->prepare(
-                'SELECT id, email, full_name, password_updated_at, created_at
-                 FROM admin_users
-                 WHERE email = :email
-                 LIMIT 1'
-            );
-            $adminStmt->bindValue(':email', $claimEmail, PDO::PARAM_STR);
-            $adminStmt->execute();
-            $adminRow = $adminStmt->fetch();
+            $adminRow = null;
+            if ($sub > 0) {
+                $adminStmt = $pdo->prepare(
+                    'SELECT id, username, email, full_name, session_version, password_updated_at, last_login_at, created_at
+                     FROM admin_users
+                     WHERE id = :id
+                     LIMIT 1'
+                );
+                $adminStmt->bindValue(':id', $sub, PDO::PARAM_INT);
+                $adminStmt->execute();
+                $adminRow = $adminStmt->fetch();
+            }
+            if (!$adminRow && $claimUsername !== '') {
+                $adminStmt = $pdo->prepare(
+                    'SELECT id, username, email, full_name, session_version, password_updated_at, last_login_at, created_at
+                     FROM admin_users
+                     WHERE username = :username
+                     LIMIT 1'
+                );
+                $adminStmt->bindValue(':username', $claimUsername, PDO::PARAM_STR);
+                $adminStmt->execute();
+                $adminRow = $adminStmt->fetch();
+            }
+            if (!$adminRow && $claimEmail !== '') {
+                $adminStmt = $pdo->prepare(
+                    'SELECT id, username, email, full_name, session_version, password_updated_at, last_login_at, created_at
+                     FROM admin_users
+                     WHERE email = :email
+                     LIMIT 1'
+                );
+                $adminStmt->bindValue(':email', $claimEmail, PDO::PARAM_STR);
+                $adminStmt->execute();
+                $adminRow = $adminStmt->fetch();
+            }
             if ($adminRow) {
+                $dbSessionVersion = max(1, (int) ($adminRow['session_version'] ?? 1));
+                if ($claimSessionVersion !== $dbSessionVersion) {
+                    clearAdminSessionCookie();
+                    sendJson([
+                        'ok' => false,
+                        'success' => false,
+                        'error' => trMsg(
+                            $lang,
+                            'نشست مدیریت شما منقضی یا لغو شده است. لطفاً دوباره وارد شوید.',
+                            'Yönetici oturumunuz sonlandırıldı. Lütfen tekrar giriş yapın.',
+                            'Your administrator session has been revoked or expired. Please sign in again.'
+                        ),
+                    ], 401);
+                }
                 return [
                     'id' => (int) $adminRow['id'],
+                    'username' => (string) $adminRow['username'],
                     'email' => (string) $adminRow['email'],
                     'full_name' => (string) $adminRow['full_name'],
                     'role' => 'admin',
                     'source' => 'admin_users',
+                    'session_version' => $dbSessionVersion,
+                    'csrf_token' => $csrfToken,
                     'password_updated_at' => (string) ($adminRow['password_updated_at'] ?? ''),
+                    'last_login_at' => (string) ($adminRow['last_login_at'] ?? ''),
                 ];
             }
         } catch (Throwable $e) {
@@ -1467,6 +2011,7 @@ function requireAdminUser(PDO $pdo, string $lang): array
     $user = $stmt->fetch();
 
     if (!$user) {
+        clearAdminSessionCookie();
         sendJson([
             'ok' => false,
             'success' => false,
@@ -1493,7 +2038,10 @@ function requireAdminUser(PDO $pdo, string $lang): array
         ], 403);
     }
 
+    $user['username'] = normalizeAdminUsername(explode('@', strtolower((string) $user['email']))[0]);
     $user['source'] = 'users';
+    $user['session_version'] = 1;
+    $user['csrf_token'] = $csrfToken;
     return $user;
 }
 
@@ -1553,16 +2101,27 @@ function getCurrencySettings(PDO $pdo): array
 {
     ensureDatabaseSchema($pdo);
 
+    $defaultUsdToIrt = 298000.0;
+    $defaultUsdToTry = 38.0;
+    $defaultTryToIrt = round($defaultUsdToIrt / $defaultUsdToTry, 2);
+
     $defaults = [
-        'base_currency' => 'USD',
-        'usd_to_irt' => 65000.0,
-        'usd_to_irr' => 650000.0,
-        'usd_to_try' => 34.5,
+        'base_currency' => 'IRT',
+        'rate_mode' => 'live',
+        'usd_to_irt' => $defaultUsdToIrt,
+        'usd_to_irr' => round($defaultUsdToIrt * 10, 2),
+        'usd_to_try' => $defaultUsdToTry,
+        'try_to_irt' => $defaultTryToIrt,
+        'try_to_irr' => round($defaultTryToIrt * 10, 2),
         'irt_to_irr' => 10,
+        'margin_percent' => 0.0,
+        'cache_ttl_seconds' => 60,
+        'source' => 'live_feed',
+        'fetched_at' => gmdate('c'),
         'pricing_note' => [
-            'fa' => 'قیمت‌ها با نرخ رسمی روز فروشگاه محاسبه شده و در فاکتور نهایی تثبیت می‌شوند.',
-            'tr' => 'Fiyatlar güncel mağaza kuru ile şeffaf olarak hesaplanır ve siparişte sabitlenir.',
-            'en' => 'Prices are calculated transparently using live store rates and locked at checkout.',
+            'fa' => 'قیمت‌ها به‌صورت لحظه‌ای از نرخ روز ارز (دلار و لیر) محاسبه شده و در فاکتور نهایی تثبیت می‌شوند.',
+            'tr' => 'USD ve TRY fiyatları güncel canlı döviz kuru üzerinden anlık hesaplanır ve siparişte sabitlenir.',
+            'en' => 'USD and TRY prices recalculate dynamically from live exchange rates and lock at checkout.',
         ],
         'updated_by' => 'system',
         'updated_at' => gmdate('c'),
@@ -1570,7 +2129,8 @@ function getCurrencySettings(PDO $pdo): array
 
     try {
         $stmt = $pdo->query(
-            'SELECT base_currency, usd_to_irt_rate, usd_to_try_rate, irt_to_irr_multiplier,
+            'SELECT base_currency, rate_mode, usd_to_irt_rate, usd_to_try_rate, try_to_irt_rate,
+                    irt_to_irr_multiplier, margin_percent, cache_ttl_seconds, live_source, live_fetched_at,
                     pricing_note_fa, pricing_note_tr, pricing_note_en, updated_by, updated_at
              FROM currency_settings
              WHERE id = 1
@@ -1578,17 +2138,30 @@ function getCurrencySettings(PDO $pdo): array
         );
         $row = $stmt ? $stmt->fetch() : false;
         if (is_array($row)) {
-            $usdToIrt = max(1.0, (float) ($row['usd_to_irt_rate'] ?? 65000.0));
-            $usdToTry = max(0.01, (float) ($row['usd_to_try_rate'] ?? 34.5));
+            $usdToIrt = max(1000.0, (float) ($row['usd_to_irt_rate'] ?? $defaultUsdToIrt));
+            $usdToTry = max(0.01, (float) ($row['usd_to_try_rate'] ?? $defaultUsdToTry));
+            $tryToIrtRaw = (float) ($row['try_to_irt_rate'] ?? 0);
+            $tryToIrt = $tryToIrtRaw > 1.0 ? round($tryToIrtRaw, 2) : round($usdToIrt / $usdToTry, 2);
             $irtToIrr = max(1, (int) ($row['irt_to_irr_multiplier'] ?? 10));
+            $marginPercent = max(-25.0, min(50.0, round((float) ($row['margin_percent'] ?? 0.0), 2)));
+            $cacheTtl = max(30, min(120, (int) ($row['cache_ttl_seconds'] ?? 60)));
+            $rateMode = ((string) ($row['rate_mode'] ?? 'live')) === 'manual' ? 'manual' : 'live';
+
             return [
-                'base_currency' => in_array((string) ($row['base_currency'] ?? 'USD'), ['USD', 'IRT', 'TRY'], true)
+                'base_currency' => in_array((string) ($row['base_currency'] ?? 'IRT'), ['USD', 'IRT', 'TRY'], true)
                     ? (string) $row['base_currency']
-                    : 'USD',
+                    : 'IRT',
+                'rate_mode' => $rateMode,
                 'usd_to_irt' => round($usdToIrt, 2),
                 'usd_to_irr' => round($usdToIrt * $irtToIrr, 2),
                 'usd_to_try' => round($usdToTry, 4),
+                'try_to_irt' => $tryToIrt,
+                'try_to_irr' => round($tryToIrt * $irtToIrr, 2),
                 'irt_to_irr' => $irtToIrr,
+                'margin_percent' => $marginPercent,
+                'cache_ttl_seconds' => $cacheTtl,
+                'source' => (string) ($row['live_source'] ?: ($rateMode === 'manual' ? 'manual_admin' : 'live_feed')),
+                'fetched_at' => (string) ($row['live_fetched_at'] ?: ($row['updated_at'] ?: gmdate('c'))),
                 'pricing_note' => [
                     'fa' => (string) ($row['pricing_note_fa'] ?: $defaults['pricing_note']['fa']),
                     'tr' => (string) ($row['pricing_note_tr'] ?: $defaults['pricing_note']['tr']),

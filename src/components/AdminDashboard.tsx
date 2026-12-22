@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -49,6 +49,7 @@ import {
   PartPriceHistoryRecord,
   PaymentRecord,
   PaymentVerificationStatus,
+  RateMode,
   RenaultModelId,
   SparePart,
   SupplierInquiryRecord,
@@ -69,10 +70,15 @@ import {
   resolvePartPrices,
 } from '../utils/currencyLogic';
 import { buildCsvContent, computeAdminKpis } from '../utils/adminLogic';
+import { resolvePartVisibility } from '../utils/catalogVisibility';
 import { FontCombinationMode, LatinFontMode } from '../utils/fontPairing';
 import { API_CONFIG, resolveUploadedPreviewImage } from '../services/apiService';
 import { RenoArmanCombinedLogo } from './Header';
-import { AdminAuthGate, AdminPasswordChangeCard } from './admin/AdminAuthGate';
+import {
+  AdminAuthGate,
+  AdminPasswordChangeCard,
+  AdminProfileCard,
+} from './admin/AdminAuthGate';
 import { AdminUsersTab } from './admin/AdminUsersTab';
 import { AdminCategoriesTab } from './admin/AdminCategoriesTab';
 import { AdminVehiclesTab } from './admin/AdminVehiclesTab';
@@ -177,6 +183,10 @@ interface AdminDashboardProps {
   isLoadingData: boolean;
   isAdminAuthRequired: boolean;
   needsAdminSetup: boolean;
+  hasPasscodeEnv?: boolean;
+  adminStatusError?: string | null;
+  adminUsername: string | null;
+  adminFullName: string | null;
   adminEmail: string | null;
   fontComboMode: FontCombinationMode;
   latinFontMode: LatinFontMode;
@@ -184,11 +194,13 @@ interface AdminDashboardProps {
   loadedIranSansName: string | null;
   onNavigateStorefront: () => void;
   onAdminLogin: (creds: {
+    username?: string;
     email?: string;
     password?: string;
     passcode?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   onAdminSetup: (input: {
+    username: string;
     email: string;
     fullName: string;
     password: string;
@@ -199,7 +211,11 @@ interface AdminDashboardProps {
     newPassword: string;
     confirmPassword: string;
   }) => Promise<{ ok: boolean; message?: string; error?: string }>;
-  onAdminLogout: () => void;
+  onUpdateAdminProfile: (input: {
+    username: string;
+    fullName: string;
+  }) => Promise<{ ok: boolean; username?: string; fullName?: string; message?: string; error?: string }>;
+  onAdminLogout: () => Promise<void> | void;
   onRefreshAdminData: () => Promise<void>;
   onCreatePart: (part: SparePart) => Promise<AdminMutationOutcome>;
   onUpdatePart: (part: SparePart) => Promise<AdminMutationOutcome>;
@@ -218,10 +234,20 @@ interface AdminDashboardProps {
     rule: BulkPricingRule
   ) => Promise<{ ok: boolean; affectedCount?: number; message?: string; error?: string }>;
   onSaveCurrencyRates: (payload: {
+    baseCurrency?: 'IRT' | 'USD';
+    rateMode?: RateMode;
     usdToIrt: number;
     usdToTry: number;
+    marginPercent?: number;
+    cacheTtlSeconds?: number;
     pricingNote: LocalizedText;
   }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onRefreshLiveRates?: () => Promise<{
+    ok: boolean;
+    rates?: CurrencyRates;
+    message?: string;
+    error?: string;
+  }>;
   onSearchPriceHistory: (q: string) => void;
   onPagePriceHistory: (page: number) => void;
   onRefreshPriceHistory: () => void;
@@ -236,6 +262,10 @@ interface AdminDashboardProps {
     sortOrder: number;
     isActive: boolean;
   }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onToggleCategoryActive: (
+    id: number,
+    nextIsActive: boolean
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onDeleteCategory: (
     id: number,
     options?: { deactivateIfInUse?: boolean; reassignToCategoryId?: number }
@@ -252,6 +282,10 @@ interface AdminDashboardProps {
     sortOrder: number;
     isActive: boolean;
   }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onToggleVehicleActive: (
+    id: number,
+    nextIsActive: boolean
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onDeleteVehicle: (id: number) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onUploadWebp: (
     file: File,
@@ -323,6 +357,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   isLoadingData,
   isAdminAuthRequired,
   needsAdminSetup,
+  hasPasscodeEnv,
+  adminStatusError,
+  adminUsername,
+  adminFullName,
   adminEmail,
   fontComboMode,
   latinFontMode,
@@ -332,6 +370,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onAdminLogin,
   onAdminSetup,
   onChangeAdminPassword,
+  onUpdateAdminProfile,
   onAdminLogout,
   onRefreshAdminData,
   onCreatePart,
@@ -340,12 +379,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onUpdatePriceStock,
   onBulkUpdatePricing,
   onSaveCurrencyRates,
+  onRefreshLiveRates,
   onSearchPriceHistory,
   onPagePriceHistory,
   onRefreshPriceHistory,
   onSaveCategory,
+  onToggleCategoryActive,
   onDeleteCategory,
   onSaveVehicle,
+  onToggleVehicleActive,
   onDeleteVehicle,
   onUploadWebp,
   onGenerateStudioVisual,
@@ -381,6 +423,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       { priceUsd: string; priceToman: string; priceTry: string; stockCount: string; callForPrice: boolean }
     >
   >({});
+
+  // Immediately clear untouched inline drafts whenever live exchange rates change so USD & TRY rows recalculate live
+  useEffect(() => {
+    setInlineDrafts({});
+  }, [
+    currencyRates.usdToIrt,
+    currencyRates.usdToTry,
+    currencyRates.baseCurrency,
+    currencyRates.rateMode,
+    currencyRates.marginPercent,
+  ]);
 
   // Tracking code drafts per order
   const [trackingDrafts, setTrackingDrafts] = useState<Record<string, string>>({});
@@ -872,15 +925,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               ))}
             </div>
 
-            {API_CONFIG.USE_LIVE_API && adminEmail && !isAdminAuthRequired && (
-              <button
-                type="button"
-                onClick={onAdminLogout}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-950/60 border border-rose-700/60 text-rose-200 text-xs font-bold cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>{lang === 'fa' ? 'خروج مدیر' : 'Sign Out'}</span>
-              </button>
+            {!isAdminAuthRequired && (
+              <div className="flex items-center gap-2">
+                {adminUsername && (
+                  <span
+                    data-testid="admin-active-username"
+                    dir="ltr"
+                    className="hidden sm:inline-flex items-center px-2.5 py-1.5 rounded-lg bg-[#161A23] border border-[#F7C300]/30 text-[11px] font-bold text-[#F7C300]"
+                  >
+                    @{adminUsername}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  data-testid="admin-logout-btn"
+                  onClick={onAdminLogout}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-950/60 border border-rose-700/60 text-rose-200 text-xs font-bold cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{lang === 'fa' ? 'خروج مدیر' : lang === 'tr' ? 'Çıkış' : 'Sign Out'}</span>
+                </button>
+              </div>
             )}
 
             {/* Exit back to Storefront (/) */}
@@ -908,11 +973,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </header>
 
       <main className="flex-1 w-full max-w-[1280px] mx-auto px-3 sm:px-6 py-6 space-y-6 min-w-0">
-        {/* Live-API Admin Authorization Gate (only shown when live PHP backend requires Bearer token) */}
-        {API_CONFIG.USE_LIVE_API && isAdminAuthRequired ? (
+        {/* Strict Server-Backed Admin Authorization Gate (always enforced when unauthenticated) */}
+        {isAdminAuthRequired ? (
           <AdminAuthGate
             lang={lang}
             needsSetup={needsAdminSetup}
+            hasPasscodeEnv={hasPasscodeEnv}
+            statusError={adminStatusError}
             onAdminLogin={onAdminLogin}
             onAdminSetup={onAdminSetup}
             onSuccessToast={showToast}
@@ -1031,7 +1098,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </section>
 
-            {/* Direct Release Package Downloads (Web cPanel ZIP + Android v10.0.1 ZIP) */}
+            {/* Direct Android App Download (only Android app shown in admin panel) */}
             <section
               data-testid="admin-release-downloads"
               className="rounded-2xl bg-[#111622] border border-[#FFCC00]/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0"
@@ -1039,60 +1106,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="min-w-0">
                 <h2 className="text-sm font-black text-[#FFCC00]">
                   {lang === 'fa'
-                    ? 'بسته‌های آماده دانلود و انتشار (وب + اندروید v10.0.1)'
+                    ? 'دانلود اپلیکیشن اندروید رنوآرمان (نسخه 10.0.1)'
                     : lang === 'tr'
-                    ? 'İndirilebilir Yayın Paketleri (Web + Android v10.0.1)'
-                    : 'Ready-to-Download Release Packages (Web + Android v10.0.1)'}
+                    ? 'RENOARMAN Android Uygulaması İndir (v10.0.1)'
+                    : 'Download RENOARMAN Android App (v10.0.1)'}
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
                   {lang === 'fa'
-                    ? 'فایل زیپ سی‌پنل و بسته اندروید نسخه 10.0.1 (کد نسخه 100001) برای گوگل‌پلی و کافه‌بازار'
+                    ? 'نسخه رسمی اپلیکیشن اندروید رنوآرمان (کد نسخه 100001) ویژه گوگل‌پلی و کافه‌بازار'
                     : lang === 'tr'
-                    ? 'cPanel web arşivi ve Google Play / Cafe Bazaar için Android v10.0.1 (code 100001) paketi'
-                    : 'cPanel public_html archive & Android v10.0.1 (versionCode 100001) wrapper for Google Play & Cafe Bazaar'}
+                    ? 'Google Play ve Cafe Bazaar için resmi RENOARMAN Android uygulaması (v10.0.1)'
+                    : 'Official RENOARMAN Android application package (v10.0.1) for Google Play & Cafe Bazaar'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <a
-                  href="/downloads/renoarman-github.zip"
-                  download="renoarman-github.zip"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-3d-amber text-xs font-extrabold whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>
-                    {lang === 'fa'
-                      ? 'دانلود زیپ گیت‌هاب (renoarman)'
-                      : lang === 'tr'
-                      ? 'GitHub ZIP İndir (renoarman)'
-                      : 'Download GitHub ZIP (renoarman)'}
-                  </span>
-                </a>
-                <a
-                  href="/downloads/renoarman-web-release.zip"
-                  download="renoarman-web-release.zip"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-3d-dark border border-[#FFCC00]/40 text-xs font-extrabold text-[#FFCC00] whitespace-nowrap"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>
-                    {lang === 'fa'
-                      ? 'دانلود زیپ وب‌سایت (cPanel)'
-                      : lang === 'tr'
-                      ? 'Web ZIP İndir (cPanel)'
-                      : 'Download Web ZIP (cPanel)'}
-                  </span>
-                </a>
-                <a
+                  data-testid="admin-android-download-link"
                   href="/downloads/renoarman-android-v10.0.1.zip"
                   download="renoarman-android-v10.0.1.zip"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl btn-3d-dark border border-[#FFCC00]/40 text-xs font-extrabold text-[#FFCC00] whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl btn-3d-amber text-xs font-extrabold whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>
                     {lang === 'fa'
-                      ? 'دانلود اندروید v10.0.1 (گوگل‌پلی و بازار)'
+                      ? 'دانلود اپلیکیشن اندروید v10.0.1'
                       : lang === 'tr'
-                      ? 'Android v10.0.1 ZIP İndir'
-                      : 'Download Android v10.0.1 ZIP'}
+                      ? 'Android Uygulamasını İndir v10.0.1'
+                      : 'Download Android App v10.0.1'}
                   </span>
                 </a>
               </div>
@@ -1316,6 +1356,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   priceHistorySearch={priceHistorySearch}
                   isLoading={isLoadingData}
                   onSaveCurrencyRates={onSaveCurrencyRates}
+                  onRefreshLiveRates={onRefreshLiveRates}
                   onSearchPriceHistory={onSearchPriceHistory}
                   onPagePriceHistory={onPagePriceHistory}
                   onRefreshPriceHistory={onRefreshPriceHistory}
@@ -1338,11 +1379,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     const resolvedPartImg =
                       resolveUploadedPreviewImage(part.imageUrl) ||
                       '/assets/renault/prod_timing_belt.webp';
+                    const partVisibility = resolvePartVisibility(part, categories, vehicles);
 
                     return (
                       <div
                         key={part.id}
-                        className="rounded-2xl bg-[#111622] border border-slate-800 p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4 min-w-0"
+                        data-testid={`admin-part-row-${part.id}`}
+                        className={`rounded-2xl bg-[#111622] border p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4 min-w-0 ${
+                          partVisibility.visibleOnStorefront
+                            ? 'border-slate-800'
+                            : 'border-amber-700/50'
+                        }`}
                       >
                         <div className="flex items-center gap-3.5 min-w-0 flex-1">
                           <div className="w-16 h-16 rounded-xl bg-white p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
@@ -1375,7 +1422,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               )}
                               {part.isActive === false && (
                                 <span className="px-1.5 py-0.5 rounded bg-rose-950/80 text-rose-300 text-[10px] font-bold">
-                                  {lang === 'fa' ? 'غیرفعال' : 'Inactive'}
+                                  {lang === 'fa' ? 'غیرفعال' : lang === 'tr' ? 'Pasif' : 'Inactive'}
+                                </span>
+                              )}
+                              {partVisibility.hiddenByCategory && (
+                                <span
+                                  data-testid={`part-hidden-via-category-${part.id}`}
+                                  className="px-2 py-0.5 rounded bg-amber-950/90 border border-amber-500/50 text-amber-200 text-[10px] font-bold"
+                                >
+                                  {lang === 'fa'
+                                    ? 'مخفی از طریق دسته‌بندی'
+                                    : lang === 'tr'
+                                    ? 'Kategori ile Gizli'
+                                    : 'Hidden via Category'}
+                                </span>
+                              )}
+                              {partVisibility.hiddenByVehicle && (
+                                <span
+                                  data-testid={`part-hidden-via-vehicle-${part.id}`}
+                                  className="px-2 py-0.5 rounded bg-amber-950/90 border border-amber-500/50 text-amber-200 text-[10px] font-bold"
+                                >
+                                  {lang === 'fa'
+                                    ? 'مخفی از طریق خودرو'
+                                    : lang === 'tr'
+                                    ? 'Araç ile Gizli'
+                                    : 'Hidden via Vehicle'}
                                 </span>
                               )}
                             </div>
@@ -1576,6 +1647,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 lang={lang}
                 vehicles={vehicles}
                 onSaveVehicle={onSaveVehicle}
+                onToggleVehicleActive={onToggleVehicleActive}
                 onDeleteVehicle={onDeleteVehicle}
                 onUploadWebp={(file) => onUploadWebp(file, 'vehicle')}
                 onGenerateStudioVisual={(input) => onGenerateStudioVisual(input)}
@@ -1592,6 +1664,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 lang={lang}
                 categories={categories}
                 onSaveCategory={onSaveCategory}
+                onToggleCategoryActive={onToggleCategoryActive}
                 onDeleteCategory={onDeleteCategory}
                 onUploadWebp={(file) => onUploadWebp(file, 'category')}
                 onGenerateStudioVisual={(input) => onGenerateStudioVisual(input)}
@@ -2115,8 +2188,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 ==================================================================== */}
             {activeTab === 'settings' && (
               <section data-testid="admin-settings-tab" className="space-y-5 min-w-0">
+                <AdminProfileCard
+                  lang={lang}
+                  adminUsername={adminUsername}
+                  adminFullName={adminFullName}
+                  adminEmail={adminEmail}
+                  onUpdateAdminProfile={onUpdateAdminProfile}
+                  onSuccessToast={showToast}
+                />
+
                 <AdminPasswordChangeCard
                   lang={lang}
+                  adminUsername={adminUsername}
                   adminEmail={adminEmail}
                   onChangeAdminPassword={onChangeAdminPassword}
                   onSuccessToast={showToast}

@@ -5,6 +5,8 @@ import {
   ArrowUp,
   Car,
   Edit3,
+  Eye,
+  EyeOff,
   Plus,
   Search,
   Sparkles,
@@ -32,6 +34,10 @@ interface AdminVehiclesTabProps {
     sortOrder: number;
     isActive: boolean;
   }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onToggleVehicleActive: (
+    id: number,
+    nextIsActive: boolean
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onDeleteVehicle: (id: number) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onUploadWebp: (file: File) => Promise<{ ok: boolean; url?: string; error?: string }>;
   onGenerateStudioVisual: (input: {
@@ -48,6 +54,7 @@ export const AdminVehiclesTab: React.FC<AdminVehiclesTabProps> = ({
   lang,
   vehicles,
   onSaveVehicle,
+  onToggleVehicleActive,
   onDeleteVehicle,
   onUploadWebp,
   onGenerateStudioVisual,
@@ -226,6 +233,34 @@ export const AdminVehiclesTab: React.FC<AdminVehiclesTabProps> = ({
     }
   };
 
+  const handleToggleActive = async (v: VehicleRecord) => {
+    setBusyId(v.id);
+    try {
+      const nextActive = !v.isActive;
+      const res = await onToggleVehicleActive(v.id, nextActive);
+      if (res.ok) {
+        onToast(
+          res.message ||
+            (nextActive
+              ? lang === 'fa'
+                ? `خودرو «${v.name.fa}» فعال شد.`
+                : lang === 'tr'
+                ? `"${v.name.tr}" yeniden aktifleştirildi.`
+                : `Vehicle "${v.name.en}" re-enabled.`
+              : lang === 'fa'
+              ? `خودرو «${v.name.fa}» به صورت موقت مخفی شد.`
+              : lang === 'tr'
+              ? `"${v.name.tr}" geçici olarak gizlendi.`
+              : `Vehicle "${v.name.en}" temporarily hidden.`)
+        );
+      } else {
+        onError(res.error || 'Failed to update vehicle visibility.');
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const confirmDeleteVehicle = async () => {
     if (!deleteTarget) return;
     setBusyId(deleteTarget.id);
@@ -315,7 +350,11 @@ export const AdminVehiclesTab: React.FC<AdminVehiclesTabProps> = ({
             <div
               key={v.id}
               data-testid={`admin-vehicle-card-${v.slug}`}
-              className="rounded-2xl bg-[#0D0D0D] border border-slate-800 hover:border-[#F7C300]/50 transition-colors overflow-hidden flex flex-col min-w-0"
+              className={`rounded-2xl bg-[#0D0D0D] border transition-colors overflow-hidden flex flex-col min-w-0 ${
+                v.isActive
+                  ? 'border-slate-800 hover:border-[#F7C300]/50'
+                  : 'border-amber-700/60 hover:border-amber-500/80'
+              }`}
             >
               <div className="relative h-40 w-full bg-[#0D0D0D] border-b border-slate-800/80 overflow-hidden flex items-center justify-center">
                 {imgSrc ? (
@@ -326,26 +365,45 @@ export const AdminVehiclesTab: React.FC<AdminVehiclesTabProps> = ({
                     height={320}
                     loading="lazy"
                     decoding="async"
-                    className="w-full h-full object-cover"
+                    className={`w-full h-full object-cover transition-opacity ${
+                      v.isActive ? 'opacity-100' : 'opacity-45 grayscale-[35%]'
+                    }`}
                   />
                 ) : (
                   <Car className="w-12 h-12 text-[#F7C300]/50" />
                 )}
-                <div className="absolute top-2.5 start-2.5 flex items-center gap-1.5">
-                  <span dir="ltr" className="px-2 py-0.5 rounded bg-black/85 border border-[#F7C300]/40 text-[#F7C300] font-mono text-[10px] font-bold">
-                    #{v.sortOrder} · {v.slug}
-                  </span>
-                  {!v.isActive && (
-                    <span className="px-2 py-0.5 rounded bg-rose-950/90 text-rose-300 text-[10px] font-bold">
-                      {lang === 'fa' ? 'مخفی' : 'Hidden'}
+                <div className="absolute top-2.5 inset-x-2.5 flex items-start justify-between gap-2 pointer-events-none">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span dir="ltr" className="px-2 py-0.5 rounded bg-black/85 border border-[#F7C300]/40 text-[#F7C300] font-mono text-[10px] font-bold">
+                      #{v.sortOrder} · {v.slug}
                     </span>
-                  )}
+                    <span
+                      data-testid={`admin-vehicle-status-${v.slug}`}
+                      className={`px-2 py-0.5 rounded text-[10px] font-extrabold border ${
+                        v.isActive
+                          ? 'bg-emerald-950/90 border-emerald-600/50 text-emerald-300'
+                          : 'bg-amber-950/95 border-amber-500/60 text-amber-200'
+                      }`}
+                    >
+                      {v.isActive
+                        ? lang === 'fa'
+                          ? 'فعال'
+                          : lang === 'tr'
+                          ? 'Aktif'
+                          : 'Active'
+                        : lang === 'fa'
+                        ? 'غیرفعال موقت / مخفی'
+                        : lang === 'tr'
+                        ? 'Geçici Pasif / Gizli'
+                        : 'Temporarily Disabled / Hidden'}
+                    </span>
+                  </div>
+                  <span dir="ltr" className="shrink-0 px-2 py-0.5 rounded bg-black/85 text-slate-200 font-mono text-[10px] font-bold">
+                    {v.yearRange}
+                  </span>
                 </div>
-                <span dir="ltr" className="absolute top-2.5 end-2.5 px-2 py-0.5 rounded bg-black/85 text-slate-200 font-mono text-[10px] font-bold">
-                  {v.yearRange}
-                </span>
                 <div className="absolute bottom-2 end-2 px-2 py-0.5 rounded bg-black/85 text-slate-200 text-[10px] font-bold">
-                  {v.partsCount ?? 0} {lang === 'fa' ? 'قطعه' : 'parts'}
+                  {v.partsCount ?? 0} {lang === 'fa' ? 'قطعه' : lang === 'tr' ? 'parça' : 'parts'}
                 </div>
               </div>
 
@@ -360,7 +418,60 @@ export const AdminVehiclesTab: React.FC<AdminVehiclesTabProps> = ({
                       {v.engineSummary}
                     </p>
                   )}
+                  {!v.isActive && (
+                    <p className="mt-1.5 text-[10.5px] font-semibold text-amber-300/90">
+                      {lang === 'fa'
+                        ? 'این خودرو و قطعات وابسته آن موقتاً در فروشگاه مخفی هستند.'
+                        : lang === 'tr'
+                        ? 'Bu araç ve bağlı parçaları mağazada geçici olarak gizlidir.'
+                        : 'This vehicle and its scoped parts are temporarily hidden on the storefront.'}
+                    </p>
+                  )}
                 </div>
+
+                {/* Primary Reversible Temporary Disable / Re-enable Toggle */}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={v.isActive}
+                  data-testid={`admin-vehicle-toggle-${v.slug}`}
+                  disabled={busyId === v.id}
+                  onClick={() => handleToggleActive(v)}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-50 ${
+                    v.isActive
+                      ? 'bg-[#151A25] hover:bg-amber-950/50 border-slate-700 hover:border-amber-500/60 text-slate-100'
+                      : 'bg-emerald-950/60 hover:bg-emerald-900/70 border-emerald-600/60 text-emerald-200'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    {v.isActive ? (
+                      <EyeOff className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {v.isActive
+                        ? lang === 'fa'
+                          ? 'غیرفعال موقت / مخفی‌سازی'
+                          : lang === 'tr'
+                          ? 'Geçici Gizle / Pasifleştir'
+                          : 'Temporarily Disable / Hide'
+                        : lang === 'fa'
+                        ? 'فعال‌سازی مجدد در فروشگاه'
+                        : lang === 'tr'
+                        ? 'Mağazada Yeniden Aktifleştir'
+                        : 'Re-enable on Storefront'}
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={`w-9 h-5 rounded-full p-0.5 flex items-center transition-colors shrink-0 ${
+                      v.isActive ? 'bg-emerald-500 justify-end' : 'bg-slate-600 justify-start'
+                    }`}
+                  >
+                    <span className="w-4 h-4 rounded-full bg-white shadow" />
+                  </span>
+                </button>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
                   <div className="flex items-center gap-1">
@@ -391,16 +502,23 @@ export const AdminVehiclesTab: React.FC<AdminVehiclesTabProps> = ({
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-bold cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5 text-[#F7C300]" />
-                      <span>{lang === 'fa' ? 'ویرایش' : 'Edit'}</span>
+                      <span>{lang === 'fa' ? 'ویرایش' : lang === 'tr' ? 'Düzenle' : 'Edit'}</span>
                     </button>
                     <button
                       type="button"
                       disabled={busyId === v.id}
                       onClick={() => setDeleteTarget(v)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900/70 border border-rose-700/50 text-rose-200 text-xs font-bold cursor-pointer disabled:opacity-40"
+                      title={
+                        lang === 'fa'
+                          ? 'حذف دائمی (توصیه می‌شود از غیرفعال موقت استفاده کنید)'
+                          : lang === 'tr'
+                          ? 'Kalıcı sil (geçici gizleme önerilir)'
+                          : 'Permanent delete (temporary disable recommended)'
+                      }
+                      aria-label={`Permanently delete ${v.slug}`}
+                      className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/70 border border-slate-800 hover:border-rose-700/60 text-slate-400 hover:text-rose-300 transition-colors cursor-pointer disabled:opacity-40"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      <span>{lang === 'fa' ? 'حذف' : 'Delete'}</span>
                     </button>
                   </div>
                 </div>
@@ -744,7 +862,7 @@ export const AdminVehiclesTab: React.FC<AdminVehiclesTabProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800">
               <button
                 type="button"
                 onClick={() => setDeleteTarget(null)}
@@ -752,13 +870,31 @@ export const AdminVehiclesTab: React.FC<AdminVehiclesTabProps> = ({
               >
                 {lang === 'fa' ? 'انصراف' : lang === 'tr' ? 'İptal' : 'Cancel'}
               </button>
+              {deleteTarget.isActive && (
+                <button
+                  type="button"
+                  disabled={busyId === deleteTarget.id}
+                  onClick={async () => {
+                    const target = deleteTarget;
+                    setDeleteTarget(null);
+                    await handleToggleActive(target);
+                  }}
+                  className="px-3.5 py-2 rounded-xl btn-3d-amber text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {lang === 'fa'
+                    ? 'غیرفعال موقت (پیشنهادی)'
+                    : lang === 'tr'
+                    ? 'Geçici Gizle (Önerilen)'
+                    : 'Temporarily Hide (Recommended)'}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={busyId === deleteTarget.id}
                 onClick={confirmDeleteVehicle}
                 className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-extrabold text-white cursor-pointer disabled:opacity-50"
               >
-                {lang === 'fa' ? 'تأیید حذف' : lang === 'tr' ? 'Sil' : 'Confirm Delete'}
+                {lang === 'fa' ? 'حذف دائمی' : lang === 'tr' ? 'Kalıcı Sil' : 'Permanent Delete'}
               </button>
             </div>
           </div>

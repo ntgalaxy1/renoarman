@@ -37,17 +37,25 @@ CREATE TABLE IF NOT EXISTS users (
 
 -- ----------------------------------------------------------------------------
 -- 1b. Dedicated Admin Accounts Table (renoarman.ir/admin)
---     Passwords stored strictly via password_hash(..., PASSWORD_DEFAULT).
+--     Supports Username + Password authentication, session revocation via
+--     session_version, and brute-force lockout tracking. Passwords stored
+--     strictly via password_hash(..., PASSWORD_DEFAULT).
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS admin_users (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  username VARCHAR(64) NOT NULL,
   email VARCHAR(191) NOT NULL,
   full_name VARCHAR(120) NOT NULL DEFAULT 'RENOARMAN Admin',
   password_hash VARCHAR(255) NOT NULL,
+  session_version INT UNSIGNED NOT NULL DEFAULT 1,
+  failed_login_attempts INT UNSIGNED NOT NULL DEFAULT 0,
+  locked_until DATETIME NULL DEFAULT NULL,
+  last_login_at TIMESTAMP NULL DEFAULT NULL,
   password_updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
+  UNIQUE KEY uniq_admin_users_username (username),
   UNIQUE KEY uniq_admin_users_email (email)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -99,6 +107,7 @@ INSERT IGNORE INTO vehicles (
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS categories (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  parent_id BIGINT UNSIGNED NULL DEFAULT NULL,
   slug VARCHAR(120) NOT NULL,
   name_fa VARCHAR(160) NOT NULL,
   name_tr VARCHAR(160) NOT NULL,
@@ -114,7 +123,11 @@ CREATE TABLE IF NOT EXISTS categories (
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uniq_categories_slug (slug),
-  KEY idx_categories_active_sort (is_active, sort_order)
+  KEY idx_categories_parent_id (parent_id),
+  KEY idx_categories_active_sort (is_active, sort_order),
+  CONSTRAINT fk_categories_parent
+    FOREIGN KEY (parent_id) REFERENCES categories (id)
+    ON DELETE SET NULL ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT IGNORE INTO categories (
@@ -234,17 +247,23 @@ CREATE TABLE IF NOT EXISTS part_price_history (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ----------------------------------------------------------------------------
--- 5c. Store Tri-Currency Exchange Rate Settings (USD Base -> IRT/IRR & TRY)
+-- 5c. Store Tri-Currency Live Exchange Rate Settings (IRT / IRR, USD, TRY)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS currency_settings (
   id TINYINT UNSIGNED NOT NULL DEFAULT 1,
-  base_currency ENUM('USD','IRT','TRY') NOT NULL DEFAULT 'USD',
-  usd_to_irt_rate DECIMAL(14,2) NOT NULL DEFAULT 65000.00,
-  usd_to_try_rate DECIMAL(10,4) NOT NULL DEFAULT 34.5000,
+  base_currency ENUM('USD','IRT','TRY') NOT NULL DEFAULT 'IRT',
+  rate_mode ENUM('live','manual') NOT NULL DEFAULT 'live',
+  usd_to_irt_rate DECIMAL(14,2) NOT NULL DEFAULT 298000.00,
+  usd_to_try_rate DECIMAL(10,4) NOT NULL DEFAULT 38.0000,
+  try_to_irt_rate DECIMAL(14,2) NOT NULL DEFAULT 7842.11,
   irt_to_irr_multiplier TINYINT UNSIGNED NOT NULL DEFAULT 10,
-  pricing_note_fa VARCHAR(255) NOT NULL DEFAULT 'قیمت‌ها با نرخ رسمی روز فروشگاه محاسبه شده و در فاکتور نهایی تثبیت می‌شوند.',
-  pricing_note_tr VARCHAR(255) NOT NULL DEFAULT 'Fiyatlar güncel mağaza kuru ile şeffaf olarak hesaplanır ve siparişte sabitlenir.',
-  pricing_note_en VARCHAR(255) NOT NULL DEFAULT 'Prices are calculated transparently using live store rates and locked at checkout.',
+  margin_percent DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+  cache_ttl_seconds SMALLINT UNSIGNED NOT NULL DEFAULT 60,
+  live_source VARCHAR(64) NOT NULL DEFAULT 'live_feed',
+  live_fetched_at DATETIME DEFAULT NULL,
+  pricing_note_fa VARCHAR(255) NOT NULL DEFAULT 'قیمت‌ها به‌صورت لحظه‌ای از نرخ روز ارز (دلار و لیر) محاسبه شده و در فاکتور نهایی تثبیت می‌شوند.',
+  pricing_note_tr VARCHAR(255) NOT NULL DEFAULT 'USD ve TRY fiyatları güncel canlı döviz kuru üzerinden anlık hesaplanır ve siparişte sabitlenir.',
+  pricing_note_en VARCHAR(255) NOT NULL DEFAULT 'USD and TRY prices recalculate dynamically from live exchange rates and lock at checkout.',
   updated_by VARCHAR(191) NOT NULL DEFAULT 'system',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -252,9 +271,10 @@ CREATE TABLE IF NOT EXISTS currency_settings (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT IGNORE INTO currency_settings (
-  id, base_currency, usd_to_irt_rate, usd_to_try_rate, irt_to_irr_multiplier, updated_by
+  id, base_currency, rate_mode, usd_to_irt_rate, usd_to_try_rate, try_to_irt_rate,
+  irt_to_irr_multiplier, margin_percent, cache_ttl_seconds, live_source, updated_by
 ) VALUES (
-  1, 'USD', 65000.00, 34.5000, 10, 'system'
+  1, 'IRT', 'live', 298000.00, 38.0000, 7842.11, 10, 0.00, 60, 'live_feed', 'system'
 );
 
 -- ----------------------------------------------------------------------------
@@ -272,8 +292,10 @@ CREATE TABLE IF NOT EXISTS orders (
   payment_method ENUM('online','cod','bank_transfer') NOT NULL DEFAULT 'online',
   tracking_code VARCHAR(80) DEFAULT NULL,
   currency_code ENUM('IRT','IRR','USD','TRY') NOT NULL DEFAULT 'IRT',
-  exchange_rate_irt DECIMAL(14,2) NOT NULL DEFAULT 65000.00,
-  exchange_rate_try DECIMAL(10,4) NOT NULL DEFAULT 34.5000,
+  exchange_rate_irt DECIMAL(14,2) NOT NULL DEFAULT 298000.00,
+  exchange_rate_try DECIMAL(10,4) NOT NULL DEFAULT 38.0000,
+  exchange_rate_try_irt DECIMAL(14,2) NOT NULL DEFAULT 7842.11,
+  rate_source VARCHAR(64) NOT NULL DEFAULT 'live_feed',
   subtotal DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   shipping DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   total DECIMAL(14,2) NOT NULL DEFAULT 0.00,

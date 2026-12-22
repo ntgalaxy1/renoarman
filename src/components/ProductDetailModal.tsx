@@ -183,15 +183,26 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                       </div>
                       <div
                         dir="ltr"
-                        className="pt-1.5 border-t border-slate-200 text-[10.5px] font-mono tabular-nums text-slate-500"
+                        className="pt-1.5 border-t border-slate-200 text-[10.5px] font-mono tabular-nums text-slate-600 flex flex-wrap items-center justify-between gap-1"
                       >
-                        1 USD = {currencyRates.usdToIrt.toLocaleString('en-US')} IRT /{' '}
-                        {currencyRates.usdToIrr.toLocaleString('en-US')} IRR ·{' '}
-                        {currencyRates.usdToTry.toLocaleString('en-US', {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}{' '}
-                        TRY
+                        <span>
+                          1 USD = {Math.round(currencyRates.usdToIrt).toLocaleString('en-US')} IRT · 1 TRY ={' '}
+                          {Math.round(currencyRates.tryToIrt).toLocaleString('en-US')} IRT · 1 USD ={' '}
+                          {currencyRates.usdToTry.toLocaleString('en-US', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}{' '}
+                          TRY
+                        </span>
+                        <span className="text-[10px] font-semibold text-emerald-700">
+                          {currencyRates.rateMode === 'manual'
+                            ? lang === 'fa'
+                              ? 'نرخ دستی فروشگاه'
+                              : 'Store Rate'
+                            : lang === 'fa'
+                            ? 'نرخ لحظه‌ای'
+                            : 'Live Rate'}
+                        </span>
                       </div>
                     </div>
                   );

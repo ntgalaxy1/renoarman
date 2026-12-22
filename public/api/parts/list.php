@@ -44,8 +44,8 @@ try {
     $pdo = getDbConnection();
     $payload = fetchPaginatedParts($pdo, $filters);
 
-    // Lightweight HTTP cache header to minimize repeat bandwidth on mobile/desktop
-    header('Cache-Control: public, max-age=60, stale-while-revalidate=120');
+    // Prevent stale catalog caching when vehicles or categories are toggled in /admin
+    header('Cache-Control: no-cache, must-revalidate');
 
     sendJson($payload, 200);
 } catch (Throwable $e) {

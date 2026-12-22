@@ -36,6 +36,11 @@ import {
 } from '../types/store';
 import { RENAULT_SPARE_PARTS } from '../data/renaultParts';
 import {
+  evaluateCartAvailability,
+  filterStorefrontPartsWithVisibility,
+  getActiveStorefrontCategories,
+} from '../utils/catalogVisibility';
+import {
   deleteSparePartById,
   filterSpareParts,
   normalizeLocalizedDigits,
@@ -59,9 +64,12 @@ import {
   DEFAULT_TOMAN_RATE,
   DEFAULT_TRY_RATE,
   DEFAULT_VEHICLES,
+  normalizeAdminUsername,
   sanitizeCategorySlug,
   sanitizeVehicleSlug,
   validateAdminPasswordChange,
+  validateAdminProfileUpdate,
+  validateAdminUsername,
   validateTrackingCode,
 } from '../utils/adminLogic';
 import {
@@ -94,9 +102,10 @@ export const API_CONFIG = {
   CATALOG_PAGE_SIZE: 6,
 };
 
-// In-memory Bearer tokens (never persisted to localStorage/sessionStorage per security guidelines)
+// In-memory Bearer & CSRF tokens (never persisted to localStorage/sessionStorage per security guidelines)
 let memoryAuthToken: string | null = null;
 let memoryAdminToken: string | null = null;
+let memoryAdminCsrfToken: string | null = null;
 const pendingResetTokens = new Map<string, { code: string; expiresAt: number }>();
 
 const FALLBACK_STORAGE_KEYS = {
@@ -128,6 +137,18 @@ export function getAdminAuthToken(): string | null {
   return memoryAdminToken;
 }
 
+export function setAdminCsrfToken(token: string | null): void {
+  memoryAdminCsrfToken = token;
+}
+
+export function getAdminCsrfToken(): string | null {
+  return memoryAdminCsrfToken;
+}
+
+function canCallAdminAuthEndpoint(): boolean {
+  return API_CONFIG.USE_LIVE_API || typeof window !== 'undefined';
+}
+
 async function requestJson<T>(
   endpointPath: string,
   options: RequestInit = {}
@@ -144,6 +165,7 @@ async function requestJson<T>(
 
   const response = await fetch(`${API_CONFIG.BASE_URL}${endpointPath}`, {
     ...options,
+    credentials: 'same-origin',
     headers,
   });
 
@@ -165,9 +187,13 @@ async function requestAdminJson<T>(
   if (activeToken) {
     headers['Authorization'] = `Bearer ${activeToken}`;
   }
+  if (memoryAdminCsrfToken) {
+    headers['X-CSRF-Token'] = memoryAdminCsrfToken;
+  }
 
   const response = await fetch(`${API_CONFIG.BASE_URL}${endpointPath}`, {
     ...options,
+    credentials: 'same-origin',
     headers,
   });
 
@@ -564,6 +590,7 @@ export interface ApiMessageResponse {
 
 export interface BackendUserRow {
   id: string | number;
+  username?: string;
   full_name?: string;
   fullName?: string;
   mobile?: string;
@@ -580,8 +607,10 @@ export interface BackendAuthResponse {
   ok?: boolean;
   success?: boolean;
   token?: string;
+  csrf_token?: string;
   user?: BackendUserRow;
   admin?: BackendUserRow;
+  message?: string;
   error?: string;
   fieldErrors?: Partial<Record<keyof RegistrationInput, string>>;
 }
@@ -629,6 +658,10 @@ export interface BackendOrderRow {
   exchangeRateIrt?: number;
   exchange_rate_try?: number;
   exchangeRateTry?: number;
+  exchange_rate_try_irt?: number;
+  exchangeRateTryIrt?: number;
+  rate_source?: string;
+  rateSource?: string;
   items?: BackendOrderLineRow[];
   subtotal?: number;
   subtotalUsd?: number;
@@ -709,6 +742,13 @@ export function normalizeBackendOrder(raw: BackendOrderRow): CustomerOrder {
   const currencyCode: CurrencyCode = isValidCurrencyCode(rawCurrency) ? rawCurrency : 'IRT';
   const exchangeRateIrt = Number(raw.exchange_rate_irt ?? raw.exchangeRateIrt ?? DEFAULT_TOMAN_RATE) || DEFAULT_TOMAN_RATE;
   const exchangeRateTry = Number(raw.exchange_rate_try ?? raw.exchangeRateTry ?? DEFAULT_TRY_RATE) || DEFAULT_TRY_RATE;
+  const exchangeRateTryIrt =
+    Number(
+      raw.exchange_rate_try_irt ??
+        raw.exchangeRateTryIrt ??
+        Number((exchangeRateIrt / Math.max(0.01, exchangeRateTry)).toFixed(2))
+    ) || Number((exchangeRateIrt / Math.max(0.01, exchangeRateTry)).toFixed(2));
+  const rateSource = String(raw.rate_source ?? raw.rateSource ?? 'live_feed');
 
   const items = Array.isArray(raw.items)
     ? raw.items.map((line) => {
@@ -752,6 +792,8 @@ export function normalizeBackendOrder(raw: BackendOrderRow): CustomerOrder {
     currencyCode,
     exchangeRateIrt,
     exchangeRateTry,
+    exchangeRateTryIrt,
+    rateSource,
     items,
     subtotalUsd,
     shippingUsd,
@@ -804,6 +846,8 @@ export function normalizeBackendSupplier(raw: BackendSupplierRow): SupplierInqui
 
 export interface ListPartsPageOptions {
   catalogOverride?: SparePart[];
+  categoriesOverride?: CategoryRecord[];
+  vehiclesOverride?: VehicleRecord[];
   forceRefresh?: boolean;
   signal?: AbortSignal;
 }
@@ -876,6 +920,12 @@ export interface BackendPartRow {
   svgDiagramType?: string;
   is_featured?: boolean | number;
   is_active?: boolean | number;
+  category_is_active?: boolean | number;
+  parent_category_is_active?: boolean | number | null;
+  vehicle_is_active?: boolean | number | null;
+  hidden_via_category?: boolean | number;
+  hidden_via_vehicle?: boolean | number;
+  effective_is_active?: boolean | number;
 }
 
 export interface BackendPartsListResponse {
@@ -1103,6 +1153,22 @@ export function normalizeBackendPart(raw: BackendPartRow, activeLang: Language):
     svgDiagramType,
     isFeatured: Boolean(raw.is_featured ?? false),
     isActive: raw.is_active === undefined ? true : Boolean(raw.is_active),
+    categoryIsActive:
+      raw.category_is_active === undefined ? undefined : Boolean(raw.category_is_active),
+    parentCategoryIsActive:
+      raw.parent_category_is_active === undefined || raw.parent_category_is_active === null
+        ? undefined
+        : Boolean(raw.parent_category_is_active),
+    vehicleIsActive:
+      raw.vehicle_is_active === undefined || raw.vehicle_is_active === null
+        ? undefined
+        : Boolean(raw.vehicle_is_active),
+    hiddenViaCategory:
+      raw.hidden_via_category === undefined ? undefined : Boolean(raw.hidden_via_category),
+    hiddenViaVehicle:
+      raw.hidden_via_vehicle === undefined ? undefined : Boolean(raw.hidden_via_vehicle),
+    effectiveIsActive:
+      raw.effective_is_active === undefined ? undefined : Boolean(raw.effective_is_active),
   };
 }
 
@@ -1285,7 +1351,14 @@ export const apiService = {
     }
 
     const sourceCatalog = options.catalogOverride || readStoredCatalog();
-    const filtered = filterSpareParts(sourceCatalog, normalizedQuery);
+    const sourceCategories = options.categoriesOverride || readLocalCategories();
+    const sourceVehicles = options.vehiclesOverride || readLocalVehicles();
+    const filtered = filterStorefrontPartsWithVisibility(
+      sourceCatalog,
+      normalizedQuery,
+      sourceCategories,
+      sourceVehicles
+    );
     const paged = paginateSpareParts(filtered, safePage, safeLimit);
     const payload: Omit<CatalogPageResult, 'fromCache'> = {
       ...paged,
@@ -1753,15 +1826,45 @@ export const apiService = {
     }
 
     const catalog = readStoredCatalog();
+    const categories = readLocalCategories();
+    const vehicles = readLocalVehicles();
     const rates = readLocalCurrencyRates();
-    const detailed = cart
-      .map((item) => {
-        const part = catalog.find((p) => p.id === item.partId);
-        if (!part || item.quantity <= 0) return null;
-        return { part, quantity: item.quantity };
-      })
-      .filter((x): x is { part: SparePart; quantity: number } => x !== null);
 
+    const cartEval = evaluateCartAvailability(cart, catalog, categories, vehicles);
+    if (cartEval.hasUnavailableItems) {
+      const firstBlocked = cartEval.unavailableLines[0];
+      const oemLabel = firstBlocked.part?.oemCode || firstBlocked.partId;
+      const reasonMsg =
+        firstBlocked.unavailableReason === 'category_inactive'
+          ? lang === 'fa'
+            ? `قطعه ${oemLabel} به دلیل غیرفعال بودن موقت دسته‌بندی آن در دسترس نیست. لطفاً پیش از ثبت سفارش آن را از سبد خرید حذف کنید.`
+            : lang === 'tr'
+            ? `${oemLabel} kodlu parça, kategorisi geçici olarak gizlendiği için sipariş edilemez. Lütfen sepetten çıkarın.`
+            : `Part ${oemLabel} is unavailable because its category is temporarily disabled. Remove it from your cart before checkout.`
+          : firstBlocked.unavailableReason === 'vehicle_inactive'
+          ? lang === 'fa'
+            ? `قطعه ${oemLabel} به دلیل غیرفعال بودن موقت مدل خودروی مرتبط در دسترس نیست. لطفاً پیش از ثبت سفارش آن را از سبد خرید حذف کنید.`
+            : lang === 'tr'
+            ? `${oemLabel} kodlu parça, araç modeli geçici olarak gizlendiği için sipariş edilemez. Lütfen sepetten çıkarın.`
+            : `Part ${oemLabel} is unavailable because its vehicle model is temporarily disabled. Remove it from your cart before checkout.`
+          : firstBlocked.unavailableReason === 'call_for_price'
+          ? lang === 'fa'
+            ? `قطعه ${oemLabel} نیاز به استعلام قیمت لحظه‌ای دارد و ثبت آنلاین مستقیم ندارد.`
+            : lang === 'tr'
+            ? `${oemLabel} kodlu parça anlık fiyat teklifi gerektirir.`
+            : `Part ${oemLabel} requires a live price quote before checkout.`
+          : lang === 'fa'
+          ? `قطعه ${oemLabel} در حال حاضر ناموجود یا غیرفعال است. لطفاً آن را از سبد خرید حذف کنید.`
+          : lang === 'tr'
+          ? `${oemLabel} kodlu parça şu anda mevcut değil veya pasif. Lütfen sepetten çıkarın.`
+          : `Part ${oemLabel} is currently unavailable. Please remove it from your cart before checkout.`;
+      return {
+        ok: false,
+        error: reasonMsg,
+      };
+    }
+
+    const detailed = cartEval.availableLines;
     if (detailed.length === 0) {
       return {
         ok: false,
@@ -1771,19 +1874,6 @@ export const apiService = {
             : lang === 'tr'
             ? 'Alışveriş sepetiniz boş.'
             : 'Your shopping cart is empty.',
-      };
-    }
-
-    const callOnly = detailed.find((line) => line.part.callForPrice);
-    if (callOnly) {
-      return {
-        ok: false,
-        error:
-          lang === 'fa'
-            ? `قطعه ${callOnly.part.oemCode} نیاز به استعلام قیمت لحظه‌ای دارد و ثبت آنلاین مستقیم ندارد.`
-            : lang === 'tr'
-            ? `${callOnly.part.oemCode} kodlu parça anlık fiyat teklifi gerektirir.`
-            : `Part ${callOnly.part.oemCode} requires a live price quote before checkout.`,
       };
     }
 
@@ -1801,6 +1891,8 @@ export const apiService = {
       currencyCode: activeCurrency,
       exchangeRateIrt: rates.usdToIrt,
       exchangeRateTry: rates.usdToTry,
+      exchangeRateTryIrt: rates.tryToIrt,
+      rateSource: rates.source,
       items: detailed.map(({ part, quantity }) => {
         const resolved = resolvePartPrices(part, rates);
         return {
@@ -1893,16 +1985,29 @@ export const apiService = {
    * POST /api/admin/auth/login.php
    */
   async adminLogin(
-    credentials: { email?: string; password?: string; passcode?: string },
+    credentials: { username?: string; email?: string; password?: string; passcode?: string },
     lang: Language
-  ): Promise<{ ok: boolean; token?: string; email?: string; error?: string; status?: number }> {
-    if (!API_CONFIG.USE_LIVE_API) {
+  ): Promise<{
+    ok: boolean;
+    token?: string;
+    username?: string;
+    email?: string;
+    fullName?: string;
+    error?: string;
+    status?: number;
+  }> {
+    const normalizedIdentifier = normalizeAdminUsername(credentials.username || credentials.email || '');
+
+    if (!canCallAdminAuthEndpoint()) {
       const token = `mem-admin-${Date.now()}`;
       setAdminAuthToken(token);
+      setAdminCsrfToken(`csrf-${Date.now()}`);
       return {
         ok: true,
         token,
+        username: normalizedIdentifier || 'admin',
         email: credentials.email?.trim().toLowerCase() || 'admin@renoarman.com',
+        fullName: 'RENOARMAN Admin',
       };
     }
 
@@ -1910,21 +2015,25 @@ export const apiService = {
       const { status, data } = await requestAdminJson<BackendAuthResponse>('/admin/auth/login.php', {
         method: 'POST',
         body: JSON.stringify({
-          email: credentials.email?.trim().toLowerCase() || '',
+          username: normalizedIdentifier,
+          email: credentials.email?.trim().toLowerCase() || (normalizedIdentifier.includes('@') ? normalizedIdentifier : ''),
           password: credentials.password || '',
           passcode: credentials.passcode || '',
           lang,
         }),
       });
       const ok = data.ok === true || data.success === true;
-      if (ok && data.token) {
-        setAdminAuthToken(data.token);
+      if (ok) {
+        if (data.token) setAdminAuthToken(data.token);
+        if (data.csrf_token) setAdminCsrfToken(data.csrf_token);
       }
       return {
         ok,
         status,
         token: data.token,
-        email: data.admin?.email || credentials.email?.trim().toLowerCase(),
+        username: data.admin?.username || normalizedIdentifier || 'admin',
+        email: data.admin?.email || credentials.email?.trim().toLowerCase() || 'admin@renoarman.com',
+        fullName: data.admin?.full_name || data.admin?.fullName || 'RENOARMAN Admin',
         error: data.error,
       };
     } catch {
@@ -1940,8 +2049,22 @@ export const apiService = {
     }
   },
 
-  adminLogout(): void {
+  /**
+   * POST /api/admin/auth/logout.php
+   */
+  async adminLogout(lang: Language = 'fa'): Promise<void> {
+    if (canCallAdminAuthEndpoint()) {
+      try {
+        await requestAdminJson<{ ok?: boolean }>('/admin/auth/logout.php', {
+          method: 'POST',
+          body: JSON.stringify({ lang }),
+        });
+      } catch {
+        // Clear local memory tokens even if server call fails
+      }
+    }
     setAdminAuthToken(null);
+    setAdminCsrfToken(null);
   },
 
   /**
@@ -2978,52 +3101,125 @@ export const apiService = {
   async adminCheckSetupStatus(lang: Language): Promise<{
     needsSetup: boolean;
     hasPasscodeEnv: boolean;
+    authenticated: boolean;
+    admin?: { id: number; username: string; email: string; fullName: string };
+    statusError?: string;
   }> {
-    if (!API_CONFIG.USE_LIVE_API) {
-      return { needsSetup: false, hasPasscodeEnv: false };
+    if (!canCallAdminAuthEndpoint()) {
+      return { needsSetup: false, hasPasscodeEnv: false, authenticated: false };
     }
     try {
-      const { data } = await requestAdminJson<{
+      const { status, data } = await requestAdminJson<{
+        ok?: boolean;
+        success?: boolean;
         needs_setup?: boolean;
+        passcode_enabled?: boolean;
         has_passcode_env?: boolean;
+        authenticated?: boolean;
+        csrf_token?: string | null;
+        admin?: BackendUserRow | null;
+        error?: string;
       }>(`/admin/auth/login.php?lang=${lang}`, { method: 'GET' });
+      if (status >= 500 || (data.ok === false && data.error)) {
+        return {
+          needsSetup: false,
+          hasPasscodeEnv: false,
+          authenticated: false,
+          statusError: data.error,
+        };
+      }
+      const authenticated = Boolean(data.authenticated && data.admin);
+      if (authenticated && data.csrf_token) {
+        setAdminCsrfToken(data.csrf_token);
+      }
       return {
         needsSetup: Boolean(data.needs_setup),
-        hasPasscodeEnv: Boolean(data.has_passcode_env),
+        hasPasscodeEnv: Boolean(data.passcode_enabled ?? data.has_passcode_env),
+        authenticated,
+        admin:
+          authenticated && data.admin
+            ? {
+                id: Number(data.admin.id) || 0,
+                username: String(data.admin.username || 'admin'),
+                email: String(data.admin.email || 'admin@renoarman.com'),
+                fullName: String(data.admin.full_name || data.admin.fullName || 'RENOARMAN Admin'),
+              }
+            : undefined,
       };
     } catch {
-      return { needsSetup: false, hasPasscodeEnv: false };
+      return { needsSetup: false, hasPasscodeEnv: false, authenticated: false };
     }
   },
 
   async adminSetupAccount(
-    input: { email: string; fullName: string; password: string; confirmPassword: string },
+    input: {
+      username: string;
+      email: string;
+      fullName: string;
+      password: string;
+      confirmPassword: string;
+    },
     lang: Language
-  ): Promise<{ ok: boolean; token?: string; email?: string; message?: string; error?: string }> {
-    const email = input.email.trim().toLowerCase();
-    if (!email || !email.includes('@')) {
-      return { ok: false, error: lang === 'fa' ? 'ایمیل معتبر مدیر وارد کنید.' : 'Enter a valid admin email.' };
+  ): Promise<{
+    ok: boolean;
+    token?: string;
+    username?: string;
+    email?: string;
+    fullName?: string;
+    message?: string;
+    error?: string;
+  }> {
+    const usernameCheck = validateAdminUsername(input.username, lang);
+    if (!usernameCheck.valid) {
+      return { ok: false, error: usernameCheck.error };
     }
-    if (input.password !== input.confirmPassword || input.password.length < 8) {
+    const email = input.email.trim().toLowerCase() || `${usernameCheck.normalized}@renoarman.ir`;
+    if (!email.includes('@')) {
       return {
         ok: false,
         error:
           lang === 'fa'
-            ? 'رمز عبور باید حداقل ۸ کاراکتر بوده و با تکرار آن یکسان باشد.'
-            : 'Password must be at least 8 characters and match confirmation.',
+            ? 'ایمیل معتبر مدیر وارد کنید.'
+            : lang === 'tr'
+            ? 'Geçerli bir yönetici e-postası girin.'
+            : 'Enter a valid admin email.',
       };
     }
-    if (!API_CONFIG.USE_LIVE_API) {
+    if (
+      input.password !== input.confirmPassword ||
+      input.password.length < 8 ||
+      !/[A-Za-z]/.test(input.password) ||
+      !/[0-9]/.test(input.password)
+    ) {
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? 'رمز عبور باید حداقل ۸ کاراکتر (شامل حرف و عدد) بوده و با تکرار آن یکسان باشد.'
+            : lang === 'tr'
+            ? 'Şifre en az 8 karakter (harf ve rakam) olmalı ve tekrarıyla eşleşmelidir.'
+            : 'Password must be at least 8 characters (letter & number) and match confirmation.',
+      };
+    }
+    if (!canCallAdminAuthEndpoint()) {
       const token = `mem-admin-${Date.now()}`;
       setAdminAuthToken(token);
-      appendLocalAdminLog('admin_setup', 'admin', email, `Initialized admin account ${email}`, email);
-      return { ok: true, token, email };
+      setAdminCsrfToken(`csrf-${Date.now()}`);
+      appendLocalAdminLog('admin_setup', 'admin', usernameCheck.normalized, `Initialized admin account ${usernameCheck.normalized}`, email);
+      return {
+        ok: true,
+        token,
+        username: usernameCheck.normalized,
+        email,
+        fullName: input.fullName.trim() || 'RENOARMAN Admin',
+      };
     }
 
     try {
-      const { data } = await requestAdminJson<BackendAuthResponse & { message?: string }>('/admin/auth/setup.php', {
+      const { data } = await requestAdminJson<BackendAuthResponse>('/admin/auth/setup.php', {
         method: 'POST',
         body: JSON.stringify({
+          username: usernameCheck.normalized,
           email,
           full_name: input.fullName.trim() || 'RENOARMAN Admin',
           password: input.password,
@@ -3032,16 +3228,29 @@ export const apiService = {
         }),
       });
       const ok = data.ok === true || data.success === true;
-      if (ok && data.token) setAdminAuthToken(data.token);
+      if (ok) {
+        if (data.token) setAdminAuthToken(data.token);
+        if (data.csrf_token) setAdminCsrfToken(data.csrf_token);
+      }
       return {
         ok,
         token: data.token,
+        username: data.admin?.username || usernameCheck.normalized,
         email: data.admin?.email || email,
+        fullName: data.admin?.full_name || data.admin?.fullName || input.fullName.trim() || 'RENOARMAN Admin',
         message: data.message,
         error: data.error,
       };
     } catch {
-      return { ok: false, error: lang === 'fa' ? 'خطا در راه‌اندازی حساب مدیر.' : 'Failed to initialize admin account.' };
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? 'خطا در راه‌اندازی حساب مدیر.'
+            : lang === 'tr'
+            ? 'Yönetici hesabı oluşturulamadı.'
+            : 'Failed to initialize admin account.',
+      };
     }
   },
 
@@ -3054,7 +3263,7 @@ export const apiService = {
       return { ok: false, error: validation.error };
     }
 
-    if (!API_CONFIG.USE_LIVE_API) {
+    if (!canCallAdminAuthEndpoint()) {
       appendLocalAdminLog('admin_password_change', 'admin', 'self', 'Updated admin panel password (hashed)');
       return {
         ok: true,
@@ -3068,13 +3277,7 @@ export const apiService = {
     }
 
     try {
-      const { status, data } = await requestAdminJson<{
-        ok?: boolean;
-        success?: boolean;
-        token?: string;
-        message?: string;
-        error?: string;
-      }>('/admin/auth/change-password.php', {
+      const { status, data } = await requestAdminJson<BackendAuthResponse>('/admin/auth/change-password.php', {
         method: 'POST',
         body: JSON.stringify({
           current_password: input.currentPassword,
@@ -3084,13 +3287,118 @@ export const apiService = {
         }),
       });
       if (status === 401 || status === 403) {
-        return { ok: false, error: data.error, unauthorized: status === 401 && !data.error?.includes('فعلی') };
+        const isWrongCurrentPassword =
+          Boolean(data.error) &&
+          (data.error!.includes('فعلی') ||
+            data.error!.toLowerCase().includes('current') ||
+            data.error!.toLowerCase().includes('mevcut'));
+        return {
+          ok: false,
+          error: data.error,
+          unauthorized: status === 401 && !isWrongCurrentPassword,
+        };
       }
       const ok = data.ok === true || data.success === true;
-      if (ok && data.token) setAdminAuthToken(data.token);
+      if (ok) {
+        if (data.token) setAdminAuthToken(data.token);
+        if (data.csrf_token) setAdminCsrfToken(data.csrf_token);
+        appendLocalAdminLog('admin_password_change', 'admin', 'self', 'Updated admin panel password (hashed)');
+      }
       return { ok, message: data.message, error: data.error };
     } catch {
-      return { ok: false, error: lang === 'fa' ? 'خطا در تغییر رمز عبور مدیر.' : 'Failed to change admin password.' };
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? 'خطا در تغییر رمز عبور مدیر.'
+            : lang === 'tr'
+            ? 'Yönetici şifresi değiştirilemedi.'
+            : 'Failed to change admin password.',
+      };
+    }
+  },
+
+  /**
+   * POST /api/admin/auth/profile.php
+   */
+  async adminUpdateProfile(
+    input: { username: string; fullName: string },
+    lang: Language
+  ): Promise<{
+    ok: boolean;
+    username?: string;
+    email?: string;
+    fullName?: string;
+    message?: string;
+    error?: string;
+    unauthorized?: boolean;
+  }> {
+    const check = validateAdminProfileUpdate(input, lang);
+    if (!check.valid) {
+      return { ok: false, error: check.error };
+    }
+
+    if (!canCallAdminAuthEndpoint()) {
+      appendLocalAdminLog(
+        'update_admin_profile',
+        'admin',
+        check.username,
+        `Updated admin profile (${check.username} / ${check.fullName})`
+      );
+      return {
+        ok: true,
+        username: check.username,
+        fullName: check.fullName,
+        message:
+          lang === 'fa'
+            ? 'پروفایل و نام کاربری مدیر با موفقیت به‌روزرسانی شد.'
+            : lang === 'tr'
+            ? 'Yönetici profili ve kullanıcı adı güncellendi.'
+            : 'Admin profile and username updated successfully.',
+      };
+    }
+
+    try {
+      const { status, data } = await requestAdminJson<BackendAuthResponse>('/admin/auth/profile.php', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: check.username,
+          full_name: check.fullName,
+          lang,
+        }),
+      });
+      if (status === 401) {
+        return { ok: false, error: data.error, unauthorized: true };
+      }
+      const ok = data.ok === true || data.success === true;
+      if (ok) {
+        if (data.token) setAdminAuthToken(data.token);
+        if (data.csrf_token) setAdminCsrfToken(data.csrf_token);
+        appendLocalAdminLog(
+          'update_admin_profile',
+          'admin',
+          data.admin?.username || check.username,
+          `Updated admin profile (${data.admin?.username || check.username})`
+        );
+      }
+      return {
+        ok,
+        username: data.admin?.username || check.username,
+        email: data.admin?.email,
+        fullName: data.admin?.full_name || data.admin?.fullName || check.fullName,
+        message: data.message,
+        error: data.error,
+      };
+    } catch {
+      return {
+        ok: false,
+        error:
+          lang === 'fa'
+            ? 'خطا در به‌روزرسانی پروفایل مدیر.'
+            : lang === 'tr'
+            ? 'Yönetici profili güncellenemedi.'
+            : 'Failed to update admin profile.',
+      };
     }
   },
 
@@ -3508,6 +3816,7 @@ export const apiService = {
       : [...existing, saved];
     nextList.sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
     writeLocalVehicles(nextList);
+    invalidateCatalogCache();
     appendLocalAdminLog(
       isEdit ? 'vehicle_update' : 'vehicle_create',
       'vehicle',
@@ -3525,6 +3834,123 @@ export const apiService = {
           : lang === 'tr'
           ? 'Araç modeli kaydedildi ve mağazaya yansıtıldı.'
           : 'Vehicle model saved and synced with storefront.',
+    };
+  },
+
+  async adminToggleVehicleActive(
+    id: number,
+    nextIsActive: boolean | undefined,
+    lang: Language
+  ): Promise<{
+    ok: boolean;
+    vehicle?: VehicleRecord;
+    vehicles?: VehicleRecord[];
+    affectedPartsCount?: number;
+    message?: string;
+    error?: string;
+    unauthorized?: boolean;
+  }> {
+    if (API_CONFIG.USE_LIVE_API) {
+      const payload: Record<string, unknown> = { id, lang };
+      if (typeof nextIsActive === 'boolean') {
+        payload.is_active = nextIsActive;
+      }
+      const { status, data } = await requestAdminJson<{
+        ok?: boolean;
+        success?: boolean;
+        vehicle?: Record<string, unknown>;
+        affected_parts_count?: number;
+        message?: string;
+        error?: string;
+      }>('/admin/vehicles/toggle-active.php', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (status === 401 || status === 403) {
+        return { ok: false, error: data.error, unauthorized: true };
+      }
+      const ok = data.ok === true || data.success === true;
+      if (ok && data.vehicle) {
+        invalidateCatalogCache();
+        const v = data.vehicle;
+        const nameObj = (v.name || {}) as Partial<LocalizedText>;
+        const shortObj = (v.short_name || {}) as Partial<LocalizedText>;
+        return {
+          ok: true,
+          vehicle: {
+            id: Number(v.id ?? id),
+            slug: String(v.slug ?? ''),
+            name: {
+              fa: String(v.name_fa ?? nameObj.fa ?? ''),
+              tr: String(v.name_tr ?? nameObj.tr ?? ''),
+              en: String(v.name_en ?? nameObj.en ?? ''),
+            },
+            shortName: {
+              fa: String(v.short_name_fa ?? shortObj.fa ?? v.name_fa ?? ''),
+              tr: String(v.short_name_tr ?? shortObj.tr ?? v.name_tr ?? ''),
+              en: String(v.short_name_en ?? shortObj.en ?? v.name_en ?? ''),
+            },
+            yearRange: String(v.year_range ?? '2010–2026'),
+            engineSummary: String(v.engine_summary ?? ''),
+            imagePath: v.image_path ? String(v.image_path) : null,
+            sortOrder: Number(v.sort_order ?? 10),
+            isActive: Boolean(v.is_active),
+            partsCount: Number(v.parts_count ?? 0),
+          },
+          affectedPartsCount: Number(data.affected_parts_count ?? 0),
+          message: data.message,
+        };
+      }
+      return { ok: false, error: data.error };
+    }
+
+    const existing = readLocalVehicles();
+    const target = existing.find((v) => v.id === id);
+    if (!target) {
+      return {
+        ok: false,
+        error: lang === 'fa' ? 'مدل خودرو یافت نشد.' : 'Vehicle model not found.',
+      };
+    }
+
+    const prevActive = target.isActive;
+    const targetNextActive = typeof nextIsActive === 'boolean' ? nextIsActive : !prevActive;
+    const updated: VehicleRecord = { ...target, isActive: targetNextActive };
+    const nextList = existing.map((v) => (v.id === id ? updated : v));
+    writeLocalVehicles(nextList);
+    invalidateCatalogCache();
+
+    const parts = readStoredCatalog();
+    const affectedPartsCount = parts.filter(
+      (p) =>
+        p.isActive !== false &&
+        (p.vehicleId === id ||
+          (p.vehicleId == null && p.compatibleModels.includes(target.slug)))
+    ).length;
+
+    appendLocalAdminLog(
+      targetNextActive ? 'vehicle_enable' : 'vehicle_disable',
+      'vehicle',
+      target.slug,
+      `Toggled vehicle ${target.name.en} (${target.slug}) is_active: ${prevActive ? 1 : 0} -> ${targetNextActive ? 1 : 0} (cascading active parts: ${affectedPartsCount})`
+    );
+
+    return {
+      ok: true,
+      vehicle: updated,
+      vehicles: nextList,
+      affectedPartsCount,
+      message: targetNextActive
+        ? lang === 'fa'
+          ? `خودرو «${target.name.fa}» مجدداً فعال شد و قطعات مرتبط در فروشگاه نمایش داده می‌شوند.`
+          : lang === 'tr'
+          ? `"${target.name.tr}" aracı yeniden aktifleştirildi ve ilgili parçalar mağazada görünür oldu.`
+          : `Vehicle "${target.name.en}" re-enabled and linked active parts are visible on the storefront.`
+        : lang === 'fa'
+        ? `خودرو «${target.name.fa}» به‌صورت موقت غیرفعال شد و ${affectedPartsCount} قطعه مرتبط از فروشگاه مخفی گردید.`
+        : lang === 'tr'
+        ? `"${target.name.tr}" aracı geçici olarak gizlendi ve ${affectedPartsCount} ilişkili parça mağazadan gizlendi.`
+        : `Vehicle "${target.name.en}" temporarily disabled; ${affectedPartsCount} linked active part(s) hidden on storefront.`,
     };
   },
 
@@ -3592,6 +4018,7 @@ export const apiService = {
             const img = c.image_path ? String(c.image_path) : c.image_webp ? String(c.image_webp) : null;
             return {
               id: Number(c.id ?? 0),
+              parentId: c.parent_id !== undefined && c.parent_id !== null ? Number(c.parent_id) : null,
               slug: String(c.slug ?? ''),
               name: {
                 fa: String(c.name_fa ?? nameObj.fa ?? ''),
@@ -3615,9 +4042,7 @@ export const apiService = {
         // fallback below
       }
     }
-    return readLocalCategories()
-      .filter((c) => c.isActive)
-      .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
+    return getActiveStorefrontCategories(readLocalCategories());
   },
 
   async adminListCategories(lang: Language = 'fa'): Promise<{
@@ -3818,6 +4243,7 @@ export const apiService = {
       : [...existing, saved];
     nextList.sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
     writeLocalCategories(nextList);
+    invalidateCatalogCache();
     appendLocalAdminLog(isEdit ? 'category_update' : 'category_create', 'category', cleanSlug, `${isEdit ? 'Updated' : 'Created'} category ${saved.name.en}`);
 
     return {
@@ -3830,6 +4256,132 @@ export const apiService = {
           : lang === 'tr'
           ? 'Kategori kaydedildi ve mağazaya yansıtıldı.'
           : 'Category saved and synced with storefront.',
+    };
+  },
+
+  async adminToggleCategoryActive(
+    id: number,
+    nextIsActive: boolean | undefined,
+    lang: Language
+  ): Promise<{
+    ok: boolean;
+    category?: CategoryRecord;
+    categories?: CategoryRecord[];
+    affectedPartsCount?: number;
+    message?: string;
+    error?: string;
+    unauthorized?: boolean;
+  }> {
+    if (API_CONFIG.USE_LIVE_API) {
+      const payload: Record<string, unknown> = { id, lang };
+      if (typeof nextIsActive === 'boolean') {
+        payload.is_active = nextIsActive;
+      }
+      const { status, data } = await requestAdminJson<{
+        ok?: boolean;
+        success?: boolean;
+        category?: Record<string, unknown>;
+        affected_parts_count?: number;
+        message?: string;
+        error?: string;
+      }>('/admin/categories/toggle-active.php', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (status === 401 || status === 403) {
+        return { ok: false, error: data.error, unauthorized: true };
+      }
+      const ok = data.ok === true || data.success === true;
+      if (ok && data.category) {
+        invalidateCatalogCache();
+        const c = data.category;
+        const nameObj = (c.name || {}) as Partial<LocalizedText>;
+        const descObj = (c.description || {}) as Partial<LocalizedText>;
+        const img = c.image_path ? String(c.image_path) : c.image_webp ? String(c.image_webp) : null;
+        return {
+          ok: true,
+          category: {
+            id: Number(c.id ?? id),
+            parentId: c.parent_id !== undefined && c.parent_id !== null ? Number(c.parent_id) : null,
+            slug: String(c.slug ?? ''),
+            name: {
+              fa: String(c.name_fa ?? nameObj.fa ?? ''),
+              tr: String(c.name_tr ?? nameObj.tr ?? ''),
+              en: String(c.name_en ?? nameObj.en ?? ''),
+            },
+            description: {
+              fa: String(c.description_fa ?? descObj.fa ?? ''),
+              tr: String(c.description_tr ?? descObj.tr ?? ''),
+              en: String(c.description_en ?? descObj.en ?? ''),
+            },
+            imagePath: img,
+            imageWebp: img,
+            accentIcon: (String(c.accent_icon ?? 'timing') as SvgDiagramType) || 'timing',
+            sortOrder: Number(c.sort_order ?? 10),
+            isActive: Boolean(c.is_active),
+            partsCount: Number(c.parts_count ?? 0),
+          },
+          affectedPartsCount: Number(data.affected_parts_count ?? 0),
+          message: data.message,
+        };
+      }
+      return { ok: false, error: data.error };
+    }
+
+    const existing = readLocalCategories();
+    const target = existing.find((c) => c.id === id);
+    if (!target) {
+      return {
+        ok: false,
+        error: lang === 'fa' ? 'دسته‌بندی یافت نشد.' : 'Category not found.',
+      };
+    }
+
+    const prevActive = target.isActive;
+    const targetNextActive = typeof nextIsActive === 'boolean' ? nextIsActive : !prevActive;
+    const updated: CategoryRecord = { ...target, isActive: targetNextActive };
+    const nextList = existing.map((c) => (c.id === id ? updated : c));
+    writeLocalCategories(nextList);
+    invalidateCatalogCache();
+
+    const childCatIds = new Set<number>([id]);
+    for (const c of nextList) {
+      if (c.parentId === id) childCatIds.add(c.id);
+    }
+    const childCatSlugs = new Set<string>(
+      nextList.filter((c) => childCatIds.has(c.id)).map((c) => c.slug)
+    );
+    const parts = readStoredCatalog();
+    const affectedPartsCount = parts.filter(
+      (p) =>
+        p.isActive !== false &&
+        ((p.categoryId !== undefined && childCatIds.has(p.categoryId)) ||
+          childCatSlugs.has(p.category))
+    ).length;
+
+    appendLocalAdminLog(
+      targetNextActive ? 'category_enable' : 'category_disable',
+      'category',
+      target.slug,
+      `Toggled category ${target.name.en} (${target.slug}) is_active: ${prevActive ? 1 : 0} -> ${targetNextActive ? 1 : 0} (cascading active parts: ${affectedPartsCount})`
+    );
+
+    return {
+      ok: true,
+      category: updated,
+      categories: nextList,
+      affectedPartsCount,
+      message: targetNextActive
+        ? lang === 'fa'
+          ? `دسته‌بندی «${target.name.fa}» مجدداً فعال شد و قطعات زیرمجموعه در فروشگاه نمایش داده می‌شوند.`
+          : lang === 'tr'
+          ? `"${target.name.tr}" kategorisi yeniden aktifleştirildi ve alt parçalar mağazada görünür oldu.`
+          : `Category "${target.name.en}" re-enabled and active child parts are visible on the storefront.`
+        : lang === 'fa'
+        ? `دسته‌بندی «${target.name.fa}» به‌صورت موقت غیرفعال شد و ${affectedPartsCount} قطعه زیرمجموعه از فروشگاه مخفی گردید.`
+        : lang === 'tr'
+        ? `"${target.name.tr}" kategorisi geçici olarak gizlendi ve ${affectedPartsCount} alt parça mağazadan gizlendi.`
+        : `Category "${target.name.en}" temporarily disabled; ${affectedPartsCount} child active part(s) hidden on storefront.`,
     };
   },
 
@@ -4085,48 +4637,155 @@ export const apiService = {
   },
 
   /**
-   * GET /api/currency/rates.php
+   * GET /api/rates.php (with short-TTL server cache + optional ?refresh=1)
    */
-  async getCurrencyRates(lang: Language = 'fa'): Promise<CurrencyRates> {
-    if (API_CONFIG.USE_LIVE_API) {
-      try {
-        const res = await requestJson<{
-          ok?: boolean;
-          success?: boolean;
-          rates?: Record<string, unknown>;
-        }>(`/currency/rates.php?lang=${lang}`, { method: 'GET' });
-        if ((res.ok || res.success) && res.rates) {
-          const r = res.rates;
-          const noteObj = (r.pricing_note || {}) as Partial<LocalizedText>;
-          return writeLocalCurrencyRates({
-            baseCurrency: 'USD',
-            usdToIrt: Number(r.usd_to_irt ?? DEFAULT_TOMAN_RATE),
-            usdToIrr: Number(r.usd_to_irr ?? Number(r.usd_to_irt ?? DEFAULT_TOMAN_RATE) * 10),
-            usdToTry: Number(r.usd_to_try ?? DEFAULT_TRY_RATE),
-            irtToIrr: 10,
-            pricingNote: {
-              fa: String(noteObj.fa ?? DEFAULT_CURRENCY_RATES.pricingNote.fa),
-              tr: String(noteObj.tr ?? DEFAULT_CURRENCY_RATES.pricingNote.tr),
-              en: String(noteObj.en ?? DEFAULT_CURRENCY_RATES.pricingNote.en),
-            },
-            updatedBy: String(r.updated_by ?? 'system'),
-            updatedAt: String(r.updated_at ?? new Date().toISOString()),
-          });
+  async getCurrencyRates(
+    lang: Language = 'fa',
+    options: { forceRefresh?: boolean } = {}
+  ): Promise<CurrencyRates> {
+    const refreshParam = options.forceRefresh ? '&refresh=1' : '';
+    const mapRawRates = (r: Record<string, unknown>): CurrencyRates => {
+      const noteObj = (r.pricing_note || {}) as Partial<LocalizedText>;
+      const usdToIrt = Number(r.usd_to_irt ?? DEFAULT_TOMAN_RATE);
+      const usdToTry = Number(r.usd_to_try ?? DEFAULT_TRY_RATE);
+      const tryToIrt = Number(r.try_to_irt ?? Number((usdToIrt / Math.max(0.01, usdToTry)).toFixed(2)));
+      return sanitizeCurrencyRates({
+        baseCurrency: r.base_currency === 'USD' ? 'USD' : 'IRT',
+        rateMode: r.rate_mode === 'manual' ? 'manual' : 'live',
+        usdToIrt,
+        usdToIrr: Number(r.usd_to_irr ?? usdToIrt * 10),
+        usdToTry,
+        tryToIrt,
+        tryToIrr: Number(r.try_to_irr ?? Number((tryToIrt * 10).toFixed(2))),
+        irtToIrr: Number(r.irt_to_irr ?? 10),
+        marginPercent: Number(r.margin_percent ?? 0),
+        cacheTtlSeconds: Number(r.cache_ttl_seconds ?? 60),
+        source: String(r.source ?? 'live_feed'),
+        cached: Boolean(r.cached),
+        fetchedAt: String(r.fetched_at ?? r.updated_at ?? new Date().toISOString()),
+        pricingNote: {
+          fa: String(noteObj.fa ?? DEFAULT_CURRENCY_RATES.pricingNote.fa),
+          tr: String(noteObj.tr ?? DEFAULT_CURRENCY_RATES.pricingNote.tr),
+          en: String(noteObj.en ?? DEFAULT_CURRENCY_RATES.pricingNote.en),
+        },
+        updatedBy: String(r.updated_by ?? 'system'),
+        updatedAt: String(r.updated_at ?? new Date().toISOString()),
+      });
+    };
+
+    // Always try `/api/rates.php` (served by PHP in cPanel production AND live Vite middleware in preview)
+    try {
+      const res = await requestJson<{
+        ok?: boolean;
+        success?: boolean;
+        rates?: Record<string, unknown>;
+      }>(`/rates.php?lang=${lang}${refreshParam}`, { method: 'GET' });
+      if ((res.ok || res.success) && res.rates) {
+        const mapped = mapRawRates(res.rates);
+        // If local admin manually saved rates in preview-only localStorage more recently than server default, keep local in non-live mode
+        if (!API_CONFIG.USE_LIVE_API && !options.forceRefresh) {
+          const local = readLocalCurrencyRates();
+          if (local.rateMode === 'manual' && local.updatedBy === 'admin@renoarman.com') {
+            return local;
+          }
         }
-      } catch {
-        // fallback below
+        return writeLocalCurrencyRates(mapped);
       }
+    } catch {
+      // fall back cleanly to persisted local rates when offline
     }
     return readLocalCurrencyRates();
   },
 
   /**
-   * POST /api/admin/currency/save.php
+   * POST /api/admin/rates/refresh.php — Force-refreshes live FX rates
+   */
+  async adminRefreshLiveRates(
+    lang: Language
+  ): Promise<{ ok: boolean; rates?: CurrencyRates; message?: string; error?: string; unauthorized?: boolean }> {
+    try {
+      const { status, data } = await requestAdminJson<{
+        ok?: boolean;
+        success?: boolean;
+        rates?: Record<string, unknown>;
+        message?: string;
+        error?: string;
+      }>('/admin/rates/refresh.php', {
+        method: 'POST',
+        body: JSON.stringify({ lang }),
+      });
+      if (API_CONFIG.USE_LIVE_API && (status === 401 || status === 403)) {
+        return { ok: false, error: data.error, unauthorized: true };
+      }
+      if ((data.ok || data.success) && data.rates) {
+        const r = data.rates;
+        const noteObj = (r.pricing_note || {}) as Partial<LocalizedText>;
+        const usdToIrt = Number(r.usd_to_irt ?? DEFAULT_TOMAN_RATE);
+        const usdToTry = Number(r.usd_to_try ?? DEFAULT_TRY_RATE);
+        const saved = writeLocalCurrencyRates(
+          sanitizeCurrencyRates({
+            baseCurrency: r.base_currency === 'USD' ? 'USD' : 'IRT',
+            rateMode: 'live',
+            usdToIrt,
+            usdToIrr: Number(r.usd_to_irr ?? usdToIrt * 10),
+            usdToTry,
+            tryToIrt: Number(r.try_to_irt ?? Number((usdToIrt / usdToTry).toFixed(2))),
+            tryToIrr: Number(r.try_to_irr ?? Number(((usdToIrt / usdToTry) * 10).toFixed(2))),
+            irtToIrr: 10,
+            marginPercent: Number(r.margin_percent ?? 0),
+            cacheTtlSeconds: Number(r.cache_ttl_seconds ?? 60),
+            source: String(r.source ?? 'live_feed'),
+            cached: false,
+            fetchedAt: String(r.fetched_at ?? new Date().toISOString()),
+            pricingNote: {
+              fa: String(noteObj.fa ?? DEFAULT_CURRENCY_RATES.pricingNote.fa),
+              tr: String(noteObj.tr ?? DEFAULT_CURRENCY_RATES.pricingNote.tr),
+              en: String(noteObj.en ?? DEFAULT_CURRENCY_RATES.pricingNote.en),
+            },
+            updatedBy: String(r.updated_by ?? 'admin@renoarman.com'),
+            updatedAt: String(r.updated_at ?? new Date().toISOString()),
+          })
+        );
+        return {
+          ok: true,
+          rates: saved,
+          message:
+            data.message ||
+            (lang === 'fa'
+              ? 'نرخ لحظه‌ای ارز بروزرسانی شد و قیمت‌های دلار و لیر بازمحاسبه شدند.'
+              : lang === 'tr'
+              ? 'Canlı döviz kurları yenilendi; USD ve TRY fiyatları güncellendi.'
+              : 'Live exchange rates refreshed; USD and TRY prices recalculated.'),
+        };
+      }
+    } catch {
+      // fallback below
+    }
+
+    const refreshed = await this.getCurrencyRates(lang, { forceRefresh: true });
+    return {
+      ok: true,
+      rates: refreshed,
+      message:
+        lang === 'fa'
+          ? 'نرخ لحظه‌ای ارز بروزرسانی شد.'
+          : lang === 'tr'
+          ? 'Canlı döviz kurları yenilendi.'
+          : 'Live exchange rates refreshed.',
+    };
+  },
+
+  /**
+   * POST /api/admin/rates/save.php
    */
   async adminSaveCurrencyRates(
     payload: {
+      baseCurrency?: 'IRT' | 'USD';
+      rateMode?: 'live' | 'manual';
       usdToIrt: number;
       usdToTry: number;
+      marginPercent?: number;
+      cacheTtlSeconds?: number;
       pricingNote?: LocalizedText;
     },
     lang: Language
@@ -4154,75 +4813,134 @@ export const apiService = {
       };
     }
 
-    if (API_CONFIG.USE_LIVE_API) {
+    const requestBody = {
+      base_currency: payload.baseCurrency === 'USD' ? 'USD' : 'IRT',
+      rate_mode: payload.rateMode === 'manual' ? 'manual' : 'live',
+      usd_to_irt: Math.round(payload.usdToIrt),
+      usd_to_try: Number(payload.usdToTry.toFixed(4)),
+      margin_percent: Number((payload.marginPercent ?? 0).toFixed(2)),
+      cache_ttl_seconds: Math.max(30, Math.min(120, Math.round(payload.cacheTtlSeconds ?? 60))),
+      pricing_note_fa: payload.pricingNote?.fa || '',
+      pricing_note_tr: payload.pricingNote?.tr || '',
+      pricing_note_en: payload.pricingNote?.en || '',
+      lang,
+    };
+
+    // Persist to backend API (MySQL in production, or live dev middleware in preview)
+    try {
       const { status, data } = await requestAdminJson<{
         ok?: boolean;
         success?: boolean;
         rates?: Record<string, unknown>;
         message?: string;
         error?: string;
-      }>('/admin/currency/save.php', {
+      }>('/admin/rates/save.php', {
         method: 'POST',
-        body: JSON.stringify({
-          usd_to_irt: Math.round(payload.usdToIrt),
-          usd_to_try: Number(payload.usdToTry.toFixed(4)),
-          pricing_note_fa: payload.pricingNote?.fa || '',
-          pricing_note_tr: payload.pricingNote?.tr || '',
-          pricing_note_en: payload.pricingNote?.en || '',
-          lang,
-        }),
+        body: JSON.stringify(requestBody),
       });
-      if (status === 401 || status === 403) {
+      if (API_CONFIG.USE_LIVE_API && (status === 401 || status === 403)) {
         return { ok: false, error: data.error, unauthorized: true };
       }
       const ok = data.ok === true || data.success === true;
       if (ok && data.rates) {
         const r = data.rates;
         const noteObj = (r.pricing_note || {}) as Partial<LocalizedText>;
-        const saved = writeLocalCurrencyRates({
-          baseCurrency: 'USD',
-          usdToIrt: Number(r.usd_to_irt ?? payload.usdToIrt),
-          usdToIrr: Number(r.usd_to_irr ?? Math.round(payload.usdToIrt) * 10),
-          usdToTry: Number(r.usd_to_try ?? payload.usdToTry),
-          irtToIrr: 10,
-          pricingNote: {
-            fa: String(noteObj.fa ?? payload.pricingNote?.fa ?? DEFAULT_CURRENCY_RATES.pricingNote.fa),
-            tr: String(noteObj.tr ?? payload.pricingNote?.tr ?? DEFAULT_CURRENCY_RATES.pricingNote.tr),
-            en: String(noteObj.en ?? payload.pricingNote?.en ?? DEFAULT_CURRENCY_RATES.pricingNote.en),
-          },
-          updatedBy: String(r.updated_by ?? 'admin'),
-          updatedAt: String(r.updated_at ?? new Date().toISOString()),
-        });
-        return { ok: true, rates: saved, message: data.message };
+        const usdToIrt = Number(r.usd_to_irt ?? payload.usdToIrt);
+        const usdToTry = Number(r.usd_to_try ?? payload.usdToTry);
+        const saved = writeLocalCurrencyRates(
+          sanitizeCurrencyRates({
+            baseCurrency: r.base_currency === 'USD' ? 'USD' : 'IRT',
+            rateMode: r.rate_mode === 'manual' ? 'manual' : 'live',
+            usdToIrt,
+            usdToIrr: Number(r.usd_to_irr ?? Math.round(usdToIrt) * 10),
+            usdToTry,
+            tryToIrt: Number(r.try_to_irt ?? Number((usdToIrt / usdToTry).toFixed(2))),
+            tryToIrr: Number(r.try_to_irr ?? Number(((usdToIrt / usdToTry) * 10).toFixed(2))),
+            irtToIrr: 10,
+            marginPercent: Number(r.margin_percent ?? requestBody.margin_percent),
+            cacheTtlSeconds: Number(r.cache_ttl_seconds ?? requestBody.cache_ttl_seconds),
+            source: String(r.source ?? (requestBody.rate_mode === 'manual' ? 'manual_admin' : 'live_feed')),
+            cached: false,
+            fetchedAt: String(r.fetched_at ?? new Date().toISOString()),
+            pricingNote: {
+              fa: String(noteObj.fa ?? payload.pricingNote?.fa ?? DEFAULT_CURRENCY_RATES.pricingNote.fa),
+              tr: String(noteObj.tr ?? payload.pricingNote?.tr ?? DEFAULT_CURRENCY_RATES.pricingNote.tr),
+              en: String(noteObj.en ?? payload.pricingNote?.en ?? DEFAULT_CURRENCY_RATES.pricingNote.en),
+            },
+            updatedBy: String(r.updated_by ?? 'admin@renoarman.com'),
+            updatedAt: String(r.updated_at ?? new Date().toISOString()),
+          })
+        );
+        if (!API_CONFIG.USE_LIVE_API) {
+          appendLocalAdminLog(
+            'currency_rates_update',
+            'currency_settings',
+            '1',
+            `Updated FX [${saved.baseCurrency}/${saved.rateMode}]: 1 USD = ${saved.usdToIrt} IRT | 1 TRY = ${saved.tryToIrt} IRT | 1 USD = ${saved.usdToTry} TRY`
+          );
+        }
+        return {
+          ok: true,
+          rates: saved,
+          message:
+            data.message ||
+            (lang === 'fa'
+              ? 'نرخ‌های لحظه‌ای ارز (دلار، لیر و تومان/ریال) ذخیره شد و قیمت‌ها بازمحاسبه شدند.'
+              : lang === 'tr'
+              ? 'Canlı döviz kurları (USD, TRY, IRT/IRR) kaydedildi ve tüm fiyatlar anlık güncellendi.'
+              : 'Live exchange rates (USD, TRY, IRT/IRR) saved and all prices recalculated.'),
+        };
       }
-      return { ok: false, error: data.error };
+      if (API_CONFIG.USE_LIVE_API) {
+        return { ok: false, error: data.error };
+      }
+    } catch {
+      if (API_CONFIG.USE_LIVE_API) {
+        return {
+          ok: false,
+          error:
+            lang === 'fa'
+              ? 'خطا در ارتباط با سرور برای ذخیره نرخ ارز.'
+              : lang === 'tr'
+              ? 'Döviz kurlarını kaydederken sunucuya ulaşılamadı.'
+              : 'Unable to reach server while saving exchange rates.',
+        };
+      }
     }
 
     const current = readLocalCurrencyRates();
-    const saved = writeLocalCurrencyRates({
-      ...current,
-      usdToIrt: Math.round(payload.usdToIrt),
-      usdToIrr: Math.round(payload.usdToIrt) * 10,
-      usdToTry: Number(payload.usdToTry.toFixed(4)),
-      pricingNote: payload.pricingNote || current.pricingNote,
-      updatedBy: 'admin@renoarman.com',
-      updatedAt: new Date().toISOString(),
-    });
+    const saved = writeLocalCurrencyRates(
+      sanitizeCurrencyRates({
+        ...current,
+        baseCurrency: requestBody.base_currency === 'USD' ? 'USD' : 'IRT',
+        rateMode: requestBody.rate_mode === 'manual' ? 'manual' : 'live',
+        usdToIrt: requestBody.usd_to_irt,
+        usdToIrr: requestBody.usd_to_irt * 10,
+        usdToTry: requestBody.usd_to_try,
+        marginPercent: requestBody.margin_percent,
+        cacheTtlSeconds: requestBody.cache_ttl_seconds,
+        source: requestBody.rate_mode === 'manual' ? 'manual_admin' : current.source,
+        pricingNote: payload.pricingNote || current.pricingNote,
+        updatedBy: 'admin@renoarman.com',
+        updatedAt: new Date().toISOString(),
+        fetchedAt: new Date().toISOString(),
+      })
+    );
     appendLocalAdminLog(
       'currency_rates_update',
       'currency_settings',
       '1',
-      `Updated rates: 1 USD = ${saved.usdToIrt} IRT (${saved.usdToIrr} IRR) / ${saved.usdToTry} TRY`
+      `Updated FX [${saved.baseCurrency}/${saved.rateMode}]: 1 USD = ${saved.usdToIrt} IRT | 1 TRY = ${saved.tryToIrt} IRT | 1 USD = ${saved.usdToTry} TRY`
     );
     return {
       ok: true,
       rates: saved,
       message:
         lang === 'fa'
-          ? 'نرخ‌های رسمی تبدیل ارز (تومان، ریال، دلار و لیر) با موفقیت ذخیره و در فروشگاه اعمال شد.'
+          ? 'نرخ‌های ارز (دلار، لیر و تومان/ریال) ذخیره شد و قیمت‌ها به‌صورت لحظه‌ای بازمحاسبه شدند.'
           : lang === 'tr'
-          ? 'Resmi döviz kurları (IRT, IRR, USD, TRY) kaydedildi ve mağazada aktif edildi.'
-          : 'Official tri-currency exchange rates (IRT, IRR, USD, TRY) saved and applied.',
+          ? 'Döviz kurları (USD, TRY, IRT/IRR) kaydedildi ve fiyatlar anlık güncellendi.'
+          : 'Exchange rates (USD, TRY, IRT/IRR) saved and all prices recalculated in real time.',
     };
   },
 

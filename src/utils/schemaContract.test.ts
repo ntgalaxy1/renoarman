@@ -137,8 +137,10 @@ test('public/api/db.php configures PDO via env vars with strict options, safe au
 test('all admin CRUD endpoints enforce requireAdminUser, transactions, and prepared statements without legacy SQL columns', () => {
   const mutationEndpoints = [
     'public/api/admin/vehicles/save.php',
+    'public/api/admin/vehicles/toggle-active.php',
     'public/api/admin/vehicles/delete.php',
     'public/api/admin/categories/save.php',
+    'public/api/admin/categories/toggle-active.php',
     'public/api/admin/categories/delete.php',
     'public/api/admin/parts/create.php',
     'public/api/admin/parts/update.php',
@@ -287,8 +289,25 @@ test('production hygiene: zero fake test/seed users/orders/suppliers/payments or
   assert.ok(!apiServiceTs.includes('previewResetToken'), 'apiService.ts must not expose previewResetToken');
   assert.ok(!adminDashTs.includes('onResetCatalog'), 'AdminDashboard must not expose factory-reset demo button');
 
-  assert.ok(currencySavePhp.includes('requireAdminUser($pdo, $lang)'));
-  assert.ok(currencySavePhp.includes('$pdo->beginTransaction()'));
+  const ratesServicePhp = readRepoFile('public/api/rates_service.php');
+  const publicRatesPhp = readRepoFile('public/api/rates.php');
+  const adminRatesGetPhp = readRepoFile('public/api/admin/rates/get.php');
+  const adminRatesSavePhp = readRepoFile('public/api/admin/rates/save.php');
+  const adminRatesRefreshPhp = readRepoFile('public/api/admin/rates/refresh.php');
+  const currencyRatesAliasPhp = readRepoFile('public/api/currency/rates.php');
+  const currencySaveAliasPhp = readRepoFile('public/api/admin/currency/save.php');
+
+  assert.ok(ratesServicePhp.includes('function isSafePublicHttpsUrl('));
+  assert.ok(ratesServicePhp.includes('function getLiveExchangeRates('));
+  assert.ok(ratesServicePhp.includes('function resolveLivePartPricesServer('));
+  assert.ok(publicRatesPhp.includes('getLiveExchangeRates('));
+  assert.ok(currencyRatesAliasPhp.includes('../rates.php'));
+  assert.ok(currencySaveAliasPhp.includes('../rates/save.php'));
+
+  assert.ok(adminRatesGetPhp.includes('requireAdminUser($pdo, $lang)'));
+  assert.ok(adminRatesSavePhp.includes('requireAdminUser($pdo, $lang)'));
+  assert.ok(adminRatesSavePhp.includes('$pdo->beginTransaction()'));
+  assert.ok(adminRatesRefreshPhp.includes('requireAdminUser($pdo, $lang)'));
   assert.ok(priceHistoryPhp.includes('requireAdminUser($pdo, $lang)'));
 });
 
@@ -398,8 +417,10 @@ test('exact 13-table column and foreign-key parity between database/schema.sql a
 
   for (const fkEndpoint of [
     'public/api/admin/categories/save.php',
+    'public/api/admin/categories/toggle-active.php',
     'public/api/admin/categories/delete.php',
     'public/api/admin/vehicles/save.php',
+    'public/api/admin/vehicles/toggle-active.php',
     'public/api/admin/vehicles/delete.php',
     'public/api/admin/parts/delete.php',
     'public/api/orders/create.php',
@@ -461,6 +482,148 @@ test('site architecture, brand theme, immutable footer credit, and overflow cont
   assert.ok(footerTsx.includes('RENOARMAN') || footerTsx.includes('رنوآرمان'));
 });
 
+test('admin Username+Password authentication enforces password_verify, HttpOnly cookies, CSRF, lockout, session rotation, and zero hardcoded passwords', () => {
+  const schema = readRepoFile('database/schema.sql');
+  const dbPhp = readRepoFile('public/api/db.php');
+  const loginPhp = readRepoFile('public/api/admin/auth/login.php');
+  const logoutPhp = readRepoFile('public/api/admin/auth/logout.php');
+  const setupPhp = readRepoFile('public/api/admin/auth/setup.php');
+  const changePwdPhp = readRepoFile('public/api/admin/auth/change-password.php');
+  const profilePhp = readRepoFile('public/api/admin/auth/profile.php');
+  const authGateTsx = readRepoFile('src/components/admin/AdminAuthGate.tsx');
+  const adminDashTsx = readRepoFile('src/components/AdminDashboard.tsx');
 
+  // admin_users schema columns for username + lockout + session revocation
+  const adminUsersSql = extractTableBlock(schema, 'admin_users');
+  for (const col of [
+    'username',
+    'email',
+    'password_hash',
+    'session_version',
+    'failed_login_attempts',
+    'locked_until',
+    'last_login_at',
+  ]) {
+    assert.match(adminUsersSql, new RegExp(`\\b${col}\\b`, 'i'), `admin_users missing ${col}`);
+  }
 
+  // Server-side cookie, CSRF, rate-limit, and requireAdminUser helpers in db.php
+  for (const fn of [
+    'function setAdminSessionCookie(',
+    'function clearAdminSessionCookie(',
+    'function deriveAdminCsrfToken(',
+    'function verifyAdminCsrfForMutation(',
+    'function checkAdminLoginRateLimit(',
+    'function recordAdminLoginFailure(',
+    'function clearAdminLoginFailures(',
+    'function requireAdminUser(',
+  ]) {
+    assert.ok(dbPhp.includes(fn), `db.php missing ${fn}`);
+  }
+  assert.ok(dbPhp.includes("'httponly' => true"), 'Admin session cookie must be HttpOnly');
+  assert.ok(dbPhp.includes("'samesite' => 'Lax'"), 'Admin session cookie must be SameSite=Lax');
 
+  // Login endpoint verifies username+password with password_verify, lockout, and HttpOnly cookie
+  assert.ok(loginPhp.includes('password_verify('));
+  assert.ok(loginPhp.includes('checkAdminLoginRateLimit('));
+  assert.ok(loginPhp.includes('setAdminSessionCookie('));
+  assert.ok(loginPhp.includes('deriveAdminCsrfToken('));
+
+  // Logout endpoint revokes session_version and clears cookie
+  assert.ok(logoutPhp.includes('session_version = session_version + 1'));
+  assert.ok(logoutPhp.includes('clearAdminSessionCookie('));
+  assert.ok(logoutPhp.includes('verifyAdminCsrfForMutation('));
+
+  // Setup endpoint locks once any admin exists or ADMIN_PASSCODE is configured
+  assert.ok(setupPhp.includes('SELECT COUNT(*) FROM admin_users FOR UPDATE'));
+  assert.ok(setupPhp.includes('password_hash($password, PASSWORD_DEFAULT)'));
+  assert.ok(setupPhp.includes('setAdminSessionCookie('));
+
+  // Change-password and profile endpoints enforce requireAdminUser, atomic transactions, and session rotation
+  for (const [label, code] of [
+    ['change-password.php', changePwdPhp],
+    ['profile.php', profilePhp],
+  ] as const) {
+    assert.ok(code.includes('requireAdminUser($pdo, $lang)'), `${label} must enforce requireAdminUser`);
+    assert.ok(code.includes('$pdo->beginTransaction()'), `${label} must use transaction`);
+    assert.ok(
+      code.includes('session_version = session_version + 1') || code.includes('session_version = :sv'),
+      `${label} must rotate session_version`,
+    );
+    assert.ok(code.includes('setAdminSessionCookie('), `${label} must rotate HttpOnly session cookie`);
+    assert.ok(code.includes('recordAdminLog('), `${label} must log to admin_logs`);
+  }
+  assert.ok(changePwdPhp.includes('password_verify($currentPassword'));
+  assert.ok(changePwdPhp.includes('password_hash($newPassword, PASSWORD_DEFAULT)'));
+
+  // Frontend gate enforces username+password with zero hardcoded password defaults and no USE_LIVE_API auth bypass
+  assert.ok(authGateTsx.includes('data-testid="admin-login-username"'));
+  assert.ok(authGateTsx.includes('data-testid="admin-login-password"'));
+  assert.ok(authGateTsx.includes('data-testid="admin-profile-card"'));
+  assert.ok(authGateTsx.includes('data-testid="admin-change-password-card"'));
+  assert.ok(authGateTsx.includes("useState('')"), 'Password inputs must initialize empty');
+  assert.ok(
+    !adminDashTsx.includes('API_CONFIG.USE_LIVE_API && isAdminAuthRequired'),
+    'AdminDashboard must never bypass AdminAuthGate when unauthenticated',
+  );
+
+  // MariaDB / MySQL 5.7+ compatibility: no REGEXP_REPLACE in db.php and isolated ensureAdminAuthColumns()
+  assert.ok(dbPhp.includes('function ensureAdminAuthColumns('));
+  assert.ok(!dbPhp.includes('REGEXP_REPLACE('), 'db.php must not use MySQL 8-only REGEXP_REPLACE');
+
+  // Admin panel displays ONLY Android app download (zero GitHub/cPanel web upload ZIP links inside /admin)
+  assert.ok(!adminDashTsx.includes('renoarman-github.zip'), 'AdminDashboard must not show GitHub upload ZIP link');
+  assert.ok(!adminDashTsx.includes('renoarman-web-release.zip'), 'AdminDashboard must not show cPanel web ZIP link');
+  assert.ok(adminDashTsx.includes('renoarman-android-v10.0.1.zip'), 'AdminDashboard must keep Android app download link');
+});
+
+test('vehicles and categories temporary disable toggles cascade cleanly across SQL queries, admin UI, and cart checkout guards', () => {
+  const schema = readRepoFile('database/schema.sql');
+  const dbPhp = readRepoFile('public/api/db.php');
+  const vehTogglePhp = readRepoFile('public/api/admin/vehicles/toggle-active.php');
+  const catTogglePhp = readRepoFile('public/api/admin/categories/toggle-active.php');
+  const partsHelpersPhp = readRepoFile('public/api/parts/query_helpers.php');
+  const catsListPhp = readRepoFile('public/api/categories/list.php');
+  const adminPartsListPhp = readRepoFile('public/api/admin/parts/list.php');
+  const adminPartsHelpersPhp = readRepoFile('public/api/admin/parts/helpers.php');
+  const ordersCreatePhp = readRepoFile('public/api/orders/create.php');
+  const adminVehiclesTsx = readRepoFile('src/components/admin/AdminVehiclesTab.tsx');
+  const adminCategoriesTsx = readRepoFile('src/components/admin/AdminCategoriesTab.tsx');
+  const adminDashTsx = readRepoFile('src/components/AdminDashboard.tsx');
+  const cartDrawerTsx = readRepoFile('src/components/CartCheckoutDrawer.tsx');
+
+  // Guarded schema & parent category hierarchy
+  assert.match(schema, /parent_id\s+BIGINT UNSIGNED NULL DEFAULT NULL/i);
+  assert.match(schema, /CONSTRAINT\s+fk_categories_parent\s+FOREIGN KEY/i);
+  assert.ok(dbPhp.includes('fk_categories_parent'));
+
+  // Toggle endpoints audit previous and new is_active inside atomic transactions
+  for (const [label, code] of [
+    ['vehicles/toggle-active.php', vehTogglePhp],
+    ['categories/toggle-active.php', catTogglePhp],
+  ] as const) {
+    assert.ok(code.includes('recordAdminLog('), `${label} must record admin_logs audit entry`);
+    assert.ok(code.includes('$previousActive'), `${label} must record previous is_active state`);
+    assert.ok(code.includes('$nextActive'), `${label} must record new is_active state`);
+    assert.doesNotMatch(code, /UPDATE\s+parts\s+SET\s+is_active/i, `${label} must NOT destructively mutate parts.is_active`);
+  }
+
+  // Cascading storefront SQL filters & checkout protection
+  assert.ok(partsHelpersPhp.includes('c.is_active = 1'));
+  assert.ok(partsHelpersPhp.includes('cp.is_active = 1'));
+  assert.ok(partsHelpersPhp.includes('v.is_active = 1'));
+  assert.ok(catsListPhp.includes('cp.is_active = 1'));
+  assert.ok(adminPartsListPhp.includes('category_is_active'));
+  assert.ok(adminPartsHelpersPhp.includes('hidden_via_category'));
+  assert.ok(adminPartsHelpersPhp.includes('hidden_via_vehicle'));
+  assert.ok(ordersCreatePhp.includes('c.is_active AS category_is_active'));
+  assert.ok(ordersCreatePhp.includes('v.is_active AS vehicle_is_active'));
+
+  // Frontend toggle switches, non-destructive admin part badges, and cart blocker
+  assert.ok(adminVehiclesTsx.includes('admin-vehicle-toggle-'));
+  assert.ok(adminCategoriesTsx.includes('admin-category-toggle-'));
+  assert.ok(adminDashTsx.includes('part-hidden-via-category-'));
+  assert.ok(adminDashTsx.includes('part-hidden-via-vehicle-'));
+  assert.ok(cartDrawerTsx.includes('cart-unavailable-banner'));
+  assert.ok(cartDrawerTsx.includes('evaluateCartAvailability'));
+});

@@ -34,6 +34,8 @@ interface CatalogSectionProps {
   currency: CurrencyCode;
   currencyRates: CurrencyRates;
   onSelectCurrency: (currency: CurrencyCode) => void;
+  onRefreshRates?: () => void;
+  isRefreshingRates?: boolean;
   dir: 'rtl' | 'ltr';
   t: UIStrings;
   selectedModel: RenaultModelId;
@@ -76,6 +78,8 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
   currency,
   currencyRates,
   onSelectCurrency,
+  onRefreshRates,
+  isRefreshingRates = false,
   dir,
   t,
   selectedModel,
@@ -274,19 +278,55 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
 
         <div
           dir="ltr"
-          className="text-[11px] font-latin tabular-nums text-[#B8B8B8] flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0"
+          data-testid="live-rate-readout"
+          className="text-[11px] font-latin tabular-nums text-[#B8B8B8] flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0"
         >
           <span className="text-[#F7C300] font-bold">1 USD</span>
           <span>=</span>
           <span className="text-[#FFFFFF] font-semibold">
-            {currencyRates.usdToIrt.toLocaleString('en-US')} IRT
+            {Math.round(currencyRates.usdToIrt).toLocaleString('en-US')} IRT
           </span>
           <span aria-hidden="true">·</span>
-          <span>{currencyRates.usdToIrr.toLocaleString('en-US')} IRR</span>
-          <span aria-hidden="true">·</span>
+          <span className="text-[#F7C300] font-bold">1 TRY</span>
+          <span>=</span>
           <span className="text-[#FFFFFF] font-semibold">
-            {currencyRates.usdToTry.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} TRY
+            {Math.round(currencyRates.tryToIrt).toLocaleString('en-US')} IRT
           </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            1 USD ={' '}
+            {currencyRates.usdToTry.toLocaleString('en-US', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}{' '}
+            TRY
+          </span>
+          {onRefreshRates && (
+            <button
+              type="button"
+              data-testid="refresh-live-rates-btn"
+              onClick={onRefreshRates}
+              disabled={isRefreshingRates}
+              title={
+                lang === 'fa'
+                  ? 'بروزرسانی لحظه‌ای نرخ ارز'
+                  : lang === 'tr'
+                  ? 'Canlı döviz kurunu yenile'
+                  : 'Refresh live exchange rates'
+              }
+              aria-label={
+                lang === 'fa'
+                  ? 'بروزرسانی لحظه‌ای نرخ ارز'
+                  : lang === 'tr'
+                  ? 'Canlı döviz kurunu yenile'
+                  : 'Refresh live exchange rates'
+              }
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0D0D0D] border border-[#F7C300]/35 text-[10px] font-bold text-[#F7C300] hover:bg-[#F7C300] hover:text-[#0D0D0D] transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${isRefreshingRates ? 'animate-spin' : ''}`} />
+              <span>{lang === 'fa' ? 'بروزرسانی نرخ' : lang === 'tr' ? 'Kuru Yenile' : 'Live Rate'}</span>
+            </button>
+          )}
         </div>
       </div>
 

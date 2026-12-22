@@ -92,7 +92,7 @@ try {
         ];
     }, $rows);
 
-    header('Cache-Control: public, max-age=60, stale-while-revalidate=120');
+    header('Cache-Control: no-cache, must-revalidate');
 
     $response = [
         'ok' => true,
