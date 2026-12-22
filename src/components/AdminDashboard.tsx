@@ -58,6 +58,11 @@ import {
   VehicleRecord,
 } from '../types/store';
 import {
+  ANDROID_ARCHIVE_FILENAME,
+  RELEASE_VERSION_CODE,
+  RELEASE_VERSION_NAME,
+} from '../config/releaseMeta';
+import {
   getDirectionForLanguage,
   ORDER_STATUS_ALLOWLIST,
   SUPPLIER_STATUS_ALLOWLIST,
@@ -1106,33 +1111,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="min-w-0">
                 <h2 className="text-sm font-black text-[#FFCC00]">
                   {lang === 'fa'
-                    ? 'دانلود اپلیکیشن اندروید رنوآرمان (نسخه 10.0.1)'
+                    ? `دانلود اپلیکیشن اندروید رنوآرمان (نسخه ${RELEASE_VERSION_NAME})`
                     : lang === 'tr'
-                    ? 'RENOARMAN Android Uygulaması İndir (v10.0.1)'
-                    : 'Download RENOARMAN Android App (v10.0.1)'}
+                    ? `RENOARMAN Android Uygulaması İndir (v${RELEASE_VERSION_NAME})`
+                    : `Download RENOARMAN Android App (v${RELEASE_VERSION_NAME})`}
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
                   {lang === 'fa'
-                    ? 'نسخه رسمی اپلیکیشن اندروید رنوآرمان (کد نسخه 100001) ویژه گوگل‌پلی و کافه‌بازار'
+                    ? `نسخه رسمی اپلیکیشن اندروید رنوآرمان (کد نسخه ${RELEASE_VERSION_CODE}) ویژه گوگل‌پلی و کافه‌بازار`
                     : lang === 'tr'
-                    ? 'Google Play ve Cafe Bazaar için resmi RENOARMAN Android uygulaması (v10.0.1)'
-                    : 'Official RENOARMAN Android application package (v10.0.1) for Google Play & Cafe Bazaar'}
+                    ? `Google Play ve Cafe Bazaar için resmi RENOARMAN Android uygulaması (v${RELEASE_VERSION_NAME})`
+                    : `Official RENOARMAN Android application package (v${RELEASE_VERSION_NAME}) for Google Play & Cafe Bazaar`}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <a
                   data-testid="admin-android-download-link"
-                  href="/downloads/renoarman-android-v10.0.1.zip"
-                  download="renoarman-android-v10.0.1.zip"
+                  href={`/downloads/${ANDROID_ARCHIVE_FILENAME}`}
+                  download={ANDROID_ARCHIVE_FILENAME}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl btn-3d-amber text-xs font-extrabold whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>
                     {lang === 'fa'
-                      ? 'دانلود اپلیکیشن اندروید v10.0.1'
+                      ? `دانلود اپلیکیشن اندروید v${RELEASE_VERSION_NAME}`
                       : lang === 'tr'
-                      ? 'Android Uygulamasını İndir v10.0.1'
-                      : 'Download Android App v10.0.1'}
+                      ? `Android Uygulamasını İndir v${RELEASE_VERSION_NAME}`
+                      : `Download Android App v${RELEASE_VERSION_NAME}`}
                   </span>
                 </a>
               </div>

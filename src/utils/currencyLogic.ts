@@ -12,7 +12,7 @@ export const DEFAULT_USD_TO_TRY_RATE = 38.0;
 export const DEFAULT_TRY_TO_IRT_RATE = Number((DEFAULT_USD_TO_IRT_RATE / DEFAULT_USD_TO_TRY_RATE).toFixed(2));
 export const DEFAULT_IRT_TO_IRR_MULTIPLIER = 10;
 export const DEFAULT_BASE_CURRENCY: 'IRT' | 'USD' = 'IRT';
-export const DEFAULT_CACHE_TTL_SECONDS = 60;
+export const DEFAULT_CACHE_TTL_SECONDS = 90;
 
 export const STANDARD_SHIPPING_USD = 12;
 export const EXPRESS_SHIPPING_USD = 18;
@@ -137,6 +137,8 @@ export function sanitizeCurrencyRates(raw?: Partial<CurrencyRates> | null): Curr
       : DEFAULT_CURRENCY_RATES.pricingNote,
     updatedBy: raw?.updatedBy || DEFAULT_CURRENCY_RATES.updatedBy,
     updatedAt,
+    ...(raw?.version ? { version: String(raw.version) } : {}),
+    ...(raw?.hash ? { hash: String(raw.hash) } : raw?.version ? { hash: String(raw.version) } : {}),
   };
 }
 

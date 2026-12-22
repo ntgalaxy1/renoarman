@@ -75,8 +75,8 @@ $marginPercent = isset($input['margin_percent']) && is_numeric($input['margin_pe
     : 0.0;
 
 $cacheTtl = isset($input['cache_ttl_seconds']) && is_numeric($input['cache_ttl_seconds'])
-    ? max(30, min(120, (int) $input['cache_ttl_seconds']))
-    : 60;
+    ? max(60, min(120, (int) $input['cache_ttl_seconds']))
+    : 90;
 
 $tryToIrt = round($usdToIrt / $usdToTry, 2);
 $noteFa = normalizeTextInput($input['pricing_note_fa'] ?? '', 255);
@@ -158,7 +158,11 @@ try {
     clearLiveRatesCache();
 
     $fresh = getCurrencySettings($pdo);
+    $hash = computeRatesVersionHash($fresh);
+    $fresh['version'] = $hash;
+    $fresh['hash'] = $hash;
 
+    header('Cache-Control: no-store');
     sendJson([
         'ok' => true,
         'success' => true,

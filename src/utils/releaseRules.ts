@@ -228,6 +228,7 @@ export interface GitHubReleaseArtifactManifest {
   cafeBazaarAab: string;
   cafeBazaarReleaseApk: string;
   installableApk: string;
+  canonicalChecksumsFile: string;
   checksumsFile: string;
 }
 
@@ -245,8 +246,58 @@ export function buildGitHubReleaseArtifactNames(versionName: string): GitHubRele
     cafeBazaarAab: `renoarman-cafe-bazaar-${tag}.aab`,
     cafeBazaarReleaseApk: `renoarman-cafe-bazaar-${tag}-release.apk`,
     installableApk: `renoarman-${tag}-installable.apk`,
+    canonicalChecksumsFile: 'SHA256SUMS.txt',
     checksumsFile: `renoarman-${tag}-SHA256SUMS.txt`,
   };
+}
+
+/**
+ * Increments a strict MAJOR.MINOR.PATCH semantic version by +1 patch
+ * (e.g. 10.0.1 -> 10.0.2 -> 10.0.3).
+ */
+export function bumpPatchSemver(versionName: string): string {
+  const clean = versionName.trim().replace(/^v/i, '');
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(clean);
+  if (!match) {
+    throw new Error(`Invalid semantic versionName for patch bump: ${versionName}`);
+  }
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  return `${major}.${minor}.${patch + 1}`;
+}
+
+export interface AutoVersionBumpGuardInput {
+  refType: string;
+  commitMessage: string;
+  existingHeadTags: readonly string[];
+  skipBumpInput?: boolean;
+  explicitVersionInput?: boolean;
+}
+
+/**
+ * Guards automated CI release runs against infinite bump/tag loops.
+ * Returns true whenever the workflow must reuse the checked-out version
+ * instead of incrementing patch versionName and versionCode again.
+ */
+export function shouldSkipAutoVersionBump(input: AutoVersionBumpGuardInput): boolean {
+  if (input.skipBumpInput) return true;
+  if (input.explicitVersionInput) return true;
+  if (input.refType === 'tag') return true;
+
+  const subject = (input.commitMessage || '').trim();
+  if (
+    /^chore\(release\):/i.test(subject) ||
+    /\[skip\s+(?:ci|bump|release)\]/i.test(subject)
+  ) {
+    return true;
+  }
+
+  if (input.existingHeadTags.some((tag) => /^v\d+\.\d+\.\d+/.test(tag.trim()))) {
+    return true;
+  }
+
+  return false;
 }
 
 /**
@@ -284,5 +335,6 @@ export function auditGitignoreForSecrets(gitignoreText: string): string[] {
   ];
   return requiredRules.filter((rule) => !gitignoreText.includes(rule));
 }
+
 
 

@@ -21,8 +21,8 @@
     "path": "./android-release/upload-keystore.jks",
     "alias": "renoarman-release"
   },
-  "appVersionName": "10.0.1",
-  "appVersionCode": 100001,
+  "appVersionName": "10.0.2",
+  "appVersionCode": 100002,
   "shortcuts": [
     {
       "name": "قطعات ۱۲ مدل رنو",

@@ -207,8 +207,24 @@ function liveRatesDevMiddlewarePlugin(): Plugin {
     return { usdToTry: null, source: '' };
   }
 
+  function computeVersionHash(): string {
+    const tryToIrt = Number((state.usd_to_irt / Math.max(0.01, state.usd_to_try)).toFixed(2));
+    const material = [
+      state.base_currency,
+      state.rate_mode,
+      state.usd_to_irt.toFixed(2),
+      state.usd_to_try.toFixed(4),
+      tryToIrt.toFixed(2),
+      String(state.irt_to_irr),
+      state.margin_percent.toFixed(2),
+      state.source,
+    ].join('|');
+    return crypto.createHash('sha256').update(material).digest('hex').slice(0, 16);
+  }
+
   function buildPayload(cached: boolean) {
     const tryToIrt = Number((state.usd_to_irt / Math.max(0.01, state.usd_to_try)).toFixed(2));
+    const version = computeVersionHash();
     return {
       base_currency: state.base_currency,
       rate_mode: state.rate_mode,
@@ -226,7 +242,43 @@ function liveRatesDevMiddlewarePlugin(): Plugin {
       pricing_note: state.pricing_note,
       updated_by: state.updated_by,
       updated_at: state.updated_at,
+      version,
+      hash: version,
     };
+  }
+
+  function buildCompactPublicPayload() {
+    const tryToIrt = Number((state.usd_to_irt / Math.max(0.01, state.usd_to_try)).toFixed(2));
+    const version = computeVersionHash();
+    const ttl = Math.max(60, Math.min(120, Math.round(state.cache_ttl_seconds || 90)));
+    return {
+      ok: true,
+      base: state.base_currency,
+      mode: state.rate_mode,
+      rates: {
+        USD: state.usd_to_irt,
+        TRY: tryToIrt,
+        IRR: state.irt_to_irr,
+        USD_TRY: state.usd_to_try,
+      },
+      margin: state.margin_percent,
+      ttl,
+      updated_at: state.fetched_at || state.updated_at,
+      source: state.source,
+      version,
+      hash: version,
+    };
+  }
+
+  function matchesIfNoneMatch(headerVal: string | string[] | undefined, etag: string): boolean {
+    if (!headerVal) return false;
+    const raw = Array.isArray(headerVal) ? headerVal.join(',') : headerVal;
+    const cleanTarget = etag.replace(/^W\//i, '').trim();
+    return raw.split(',').some((part) => {
+      const candidate = part.trim();
+      if (candidate === '*') return true;
+      return candidate.replace(/^W\//i, '').trim() === cleanTarget;
+    });
   }
 
   function readJsonBody(req: NodeJS.ReadableStream): Promise<Record<string, unknown>> {
@@ -263,7 +315,6 @@ function liveRatesDevMiddlewarePlugin(): Plugin {
           const ageSec = nowSec - state.fetched_unix;
 
           (async () => {
-            let cached = true;
             if (state.rate_mode === 'live' && (forceRefresh || state.fetched_unix === 0 || ageSec >= state.cache_ttl_seconds)) {
               const live = await fetchLiveUsdToTry();
               if (live.usdToTry !== null) {
@@ -275,19 +326,37 @@ function liveRatesDevMiddlewarePlugin(): Plugin {
               state.try_to_irt = Number((state.usd_to_irt / state.usd_to_try).toFixed(2));
               state.fetched_unix = nowSec;
               state.fetched_at = new Date().toISOString();
-              cached = false;
-            } else if (state.rate_mode === 'manual') {
-              cached = false;
             }
 
-            res.statusCode = 200;
+            const compact = buildCompactPublicPayload();
+            const etag = `"fx-${compact.version}"`;
+            const ttl = compact.ttl;
+
             res.setHeader('Content-Type', 'application/json; charset=utf-8');
-            res.setHeader('Cache-Control', 'no-store');
-            res.end(JSON.stringify({ ok: true, success: true, rates: buildPayload(cached) }));
+            res.setHeader('ETag', etag);
+            res.setHeader('Vary', 'Accept-Encoding');
+            res.setHeader('X-Rates-Version', compact.version);
+            res.setHeader(
+              'Cache-Control',
+              forceRefresh
+                ? 'no-cache, max-age=0, must-revalidate'
+                : `public, max-age=${ttl}, stale-while-revalidate=${ttl * 2}, stale-if-error=3600`,
+            );
+
+            if (!forceRefresh && matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+              res.statusCode = 304;
+              res.end();
+              return;
+            }
+
+            const bodyStr = JSON.stringify(compact);
+            res.statusCode = 200;
+            res.end(bodyStr);
           })().catch(() => {
+            const compact = buildCompactPublicPayload();
             res.statusCode = 200;
             res.setHeader('Content-Type', 'application/json; charset=utf-8');
-            res.end(JSON.stringify({ ok: true, success: true, rates: buildPayload(true) }));
+            res.end(JSON.stringify(compact));
           });
           return;
         }

@@ -7,13 +7,18 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'Optional versionName override (e.g. 10.0.2). Leave empty to use android/app/build.gradle.'
+        description: 'Optional versionName override (e.g. 10.0.3). Leave empty for automatic patch bump (+0.0.1).'
         required: false
         default: ''
       version_code:
-        description: 'Optional integer versionCode override (e.g. 100002). Leave empty to use android/app/build.gradle.'
+        description: 'Optional integer versionCode override (e.g. 100003). Leave empty for automatic +1 increment.'
         required: false
         default: ''
+      skip_bump:
+        description: 'Skip automatic patch version bump and release the current checked-out version'
+        type: boolean
+        required: false
+        default: false
       deploy_cpanel:
         description: 'Deploy website ZIP to cPanel FTP (requires CPANEL_FTP_* secrets)'
         type: boolean
@@ -29,12 +34,22 @@ concurrency:
 
 jobs:
   build-and-release:
-    name: Build Web (.zip) + Android (.aab & .apk) & Publish GitHub Release
+    name: Auto-Bump, Build Web (.zip) + Signed Android (.aab & .apk) & Publish Release
     runs-on: ubuntu-latest
+    # Prevent infinite release loops on automated version-bump commits
+    if: >-
+      github.event_name != 'push' ||
+      github.ref_type == 'tag' ||
+      (!startsWith(github.event.head_commit.message, 'chore(release):') &&
+       !contains(github.event.head_commit.message, '[skip bump]') &&
+       !contains(github.event.head_commit.message, '[skip release]'))
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (full git history & tags)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -53,65 +68,139 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Resolve release versionName & versionCode
+      - name: Resolve & auto-bump patch version (10.0.x -> 10.0.x+1)
         id: version
         env:
           INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
           INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
+          SKIP_BUMP: ${{ github.event.inputs.skip_bump || 'false' }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_REF_TYPE: ${{ github.ref_type }}
+          HEAD_COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
-          DEFAULT_NAME=$(grep -oP 'ANDROID_VERSION_NAME"\)\s*\?:\s*"\K[^"]+' android/app/build.gradle || grep -oP 'versionName\s+"\K[^"]+' android/app/build.gradle | head -n 1)
-          DEFAULT_CODE=$(grep -oP 'ANDROID_VERSION_CODE"\)\s*\?:\s*"\K[0-9]+' android/app/build.gradle || grep -oP 'versionCode\s+\K[0-9]+' android/app/build.gradle | head -n 1)
+          set -euo pipefail
 
-          APP_VER="${DEFAULT_NAME:-10.0.1}"
-          APP_CODE="${DEFAULT_CODE:-100001}"
+          CURRENT_NAME=$(grep -oP 'ANDROID_VERSION_NAME"\)\s*\?:\s*"\K[^"]+' android/app/build.gradle || grep -oP 'versionName\s+"\K[^"]+' android/app/build.gradle | head -n 1)
+          CURRENT_CODE=$(grep -oP 'ANDROID_VERSION_CODE"\)\s*\?:\s*"\K[0-9]+' android/app/build.gradle || grep -oP 'versionCode\s+\K[0-9]+' android/app/build.gradle | head -n 1)
+          EXISTING_HEAD_TAG=$(git tag --points-at HEAD 'v*' | head -n 1 || true)
+          COMMIT_SUBJECT=$(git log -1 --pretty=%s || printf '%s' "$HEAD_COMMIT_MSG")
 
-          if [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$GITHUB_REF_NAME" == v* ]]; then
-            APP_VER="${GITHUB_REF_NAME#v}"
-          fi
-          if [ -n "$INPUT_VERSION_NAME" ]; then
-            APP_VER="$INPUT_VERSION_NAME"
-          fi
-          if [ -n "$INPUT_VERSION_CODE" ]; then
-            APP_CODE="$INPUT_VERSION_CODE"
-          fi
-
-          if ! [[ "$APP_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.]+)?$ ]]; then
-            echo "Invalid versionName: $APP_VER" >&2
-            exit 1
-          fi
-          if ! [[ "$APP_CODE" =~ ^[0-9]+$ ]]; then
-            echo "Invalid versionCode: $APP_CODE" >&2
-            exit 1
+          SHOULD_SKIP="false"
+          if [ "$SKIP_BUMP" = "true" ]; then
+            SHOULD_SKIP="true"
+            echo "Skip auto-bump: skip_bump input enabled."
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            SHOULD_SKIP="true"
+            echo "Skip auto-bump: triggered by tag push ($GITHUB_REF_NAME)."
+          elif [ -n "$EXISTING_HEAD_TAG" ]; then
+            SHOULD_SKIP="true"
+            echo "Skip auto-bump: HEAD already carries release tag ($EXISTING_HEAD_TAG)."
+          elif [[ "$COMMIT_SUBJECT" == chore\(release\):* ]] || [[ "$COMMIT_SUBJECT" == *"[skip ci]"* ]] || [[ "$COMMIT_SUBJECT" == *"[skip bump]"* ]] || [[ "$COMMIT_SUBJECT" == *"[skip release]"* ]]; then
+            SHOULD_SKIP="true"
+            echo "Skip auto-bump: commit already bumped release ($COMMIT_SUBJECT)."
           fi
 
-          echo "name=${APP_VER}" >> "$GITHUB_OUTPUT"
-          echo "code=${APP_CODE}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${APP_VER}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release version: v${APP_VER} (versionCode=${APP_CODE})"
+          if [ -n "$INPUT_VERSION_NAME" ] || [ -n "$INPUT_VERSION_CODE" ]; then
+            TARGET_NAME="${INPUT_VERSION_NAME:-$CURRENT_NAME}"
+            TARGET_NAME="${TARGET_NAME#v}"
+            if [ -n "$INPUT_VERSION_CODE" ]; then
+              TARGET_CODE="$INPUT_VERSION_CODE"
+            else
+              TARGET_CODE=$((CURRENT_CODE + 1))
+            fi
+
+            if ! [[ "$TARGET_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid versionName override: $TARGET_NAME" >&2
+              exit 1
+            fi
+            if ! [[ "$TARGET_CODE" =~ ^[0-9]+$ ]]; then
+              echo "Invalid versionCode override: $TARGET_CODE" >&2
+              exit 1
+            fi
+
+            if [ "$TARGET_NAME" = "$CURRENT_NAME" ] && [ "$TARGET_CODE" = "$CURRENT_CODE" ]; then
+              echo "name=${CURRENT_NAME}" >> "$GITHUB_OUTPUT"
+              echo "code=${CURRENT_CODE}" >> "$GITHUB_OUTPUT"
+              echo "tag=v${CURRENT_NAME}" >> "$GITHUB_OUTPUT"
+              echo "bumped=false" >> "$GITHUB_OUTPUT"
+            else
+              node scripts/bump-version.mjs "$TARGET_NAME" "$TARGET_CODE" --github-output
+              echo "bumped=true" >> "$GITHUB_OUTPUT"
+            fi
+          elif [ "$SHOULD_SKIP" = "true" ]; then
+            APP_VER="$CURRENT_NAME"
+            APP_CODE="$CURRENT_CODE"
+            if [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$GITHUB_REF_NAME" == v* ]]; then
+              APP_VER="${GITHUB_REF_NAME#v}"
+            fi
+            echo "name=${APP_VER}" >> "$GITHUB_OUTPUT"
+            echo "code=${APP_CODE}" >> "$GITHUB_OUTPUT"
+            echo "tag=v${APP_VER}" >> "$GITHUB_OUTPUT"
+            echo "bumped=false" >> "$GITHUB_OUTPUT"
+          else
+            node scripts/bump-version.mjs patch --github-output
+            echo "bumped=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
 
-      - name: Run lint, unit tests, Web cPanel ZIP build & Capacitor Android sync
-        run: npm run release:all
+      - name: Run lint, schema/PDO/security/overflow tests, Web cPanel ZIP & Capacitor Android sync
+        run: |
+          npm run release:all
+          rm -rf android/app/src/main/assets/public/downloads
 
-      - name: Sync latest production dist into Capacitor Android wrapper
-        run: npm run build && npx cap sync android
+      - name: Commit and tag bumped release version
+        id: commit_bump
+        if: steps.version.outputs.bumped == 'true' && github.ref_type == 'branch'
+        env:
+          APP_VER: ${{ steps.version.outputs.name }}
+          APP_CODE: ${{ steps.version.outputs.code }}
+          TAG: ${{ steps.version.outputs.tag }}
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add package.json android/app/build.gradle twa-manifest.json src/config/releaseMeta.ts
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): bump version to ${TAG} (versionCode ${APP_CODE}) [skip ci]"
+            git push origin "HEAD:${BRANCH_NAME}"
+          fi
+
+          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            git tag -a "$TAG" -m "Renoarman Release ${TAG} (versionCode ${APP_CODE})"
+            git push origin "$TAG"
+          fi
+
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Decode Android upload keystore from GitHub Secrets (if configured)
         id: keystore
         if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "ERROR: ANDROID_KEYSTORE_BASE64 is set, but one or more of ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD is missing." >&2
+            exit 1
+          fi
           mkdir -p android-release
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android-release/upload-keystore.jks
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android-release/upload-keystore.jks
           chmod 600 android-release/upload-keystore.jks
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Build Android releases for Google Play (.aab) & Cafe Bazaar (.aab + .apk)
+      - name: Build & sign Android releases for Google Play (.aab) & Cafe Bazaar (.aab + .apk)
         env:
           ANDROID_VERSION_NAME: ${{ steps.version.outputs.name }}
           ANDROID_VERSION_CODE: ${{ steps.version.outputs.code }}
@@ -119,7 +208,9 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IS_SIGNED: ${{ steps.keystore.outputs.signed || 'false' }}
         run: |
+          set -euo pipefail
           chmod +x android/gradlew
           ./android/gradlew -p android --no-daemon \
             bundleGooglePlayRelease \
@@ -127,26 +218,35 @@ jobs:
             assembleCafeBazaarRelease \
             assembleCafeBazaarDebug
 
+          if [ "$IS_SIGNED" = "true" ]; then
+            echo "Verifying signed Android release artifacts with jarsigner..."
+            jarsigner -verify -strict android/app/build/outputs/bundle/googlePlayRelease/*.aab
+            jarsigner -verify -strict android/app/build/outputs/bundle/cafeBazaarRelease/*.aab
+            jarsigner -verify -strict android/app/build/outputs/apk/cafeBazaar/release/*.apk
+          fi
+
       - name: Clean up temporary decoded keystore from runner
         if: always()
         run: rm -f android-release/upload-keystore.jks
 
-      - name: Stage versioned release assets & generate SHA-256 checksums
+      - name: Stage Web ZIP, Android .aab/.apk & generate SHA256SUMS.txt
         env:
           APP_VER: ${{ steps.version.outputs.name }}
           APP_CODE: ${{ steps.version.outputs.code }}
         run: |
+          set -euo pipefail
+          rm -rf release/github-assets
           mkdir -p release/github-assets
 
           # Website cPanel public_html ZIP (canonical + versioned)
           cp release/renoarman-web-release.zip "release/github-assets/renoarman-web-release.zip"
           cp release/renoarman-web-release.zip "release/github-assets/renoarman-web-release-v${APP_VER}.zip"
 
-          # Google Play Android App Bundle (.aab)
+          # Google Play signed Android App Bundle (.aab)
           cp android/app/build/outputs/bundle/googlePlayRelease/*.aab \
             "release/github-assets/renoarman-google-play-v${APP_VER}.aab"
 
-          # Cafe Bazaar Android App Bundle (.aab) & Release APK (.apk)
+          # Cafe Bazaar signed Android App Bundle (.aab) & Release APK (.apk)
           cp android/app/build/outputs/bundle/cafeBazaarRelease/*.aab \
             "release/github-assets/renoarman-cafe-bazaar-v${APP_VER}.aab"
           cp android/app/build/outputs/apk/cafeBazaar/release/*.apk \
@@ -156,13 +256,19 @@ jobs:
           cp android/app/build/outputs/apk/cafeBazaar/debug/*.apk \
             "release/github-assets/renoarman-v${APP_VER}-installable.apk"
 
-          # Android source project archive (ready for Android Studio)
-          if [ -f "release/renoarman-android-v${APP_VER}.zip" ]; then
-            cp "release/renoarman-android-v${APP_VER}.zip" \
-              "release/github-assets/renoarman-android-project-v${APP_VER}.zip"
-          fi
-
-          (cd release/github-assets && sha256sum * > "renoarman-v${APP_VER}-SHA256SUMS.txt")
+          # Generate and verify canonical SHA256SUMS.txt across all release files
+          (
+            cd release/github-assets
+            sha256sum \
+              "renoarman-web-release.zip" \
+              "renoarman-web-release-v${APP_VER}.zip" \
+              "renoarman-google-play-v${APP_VER}.aab" \
+              "renoarman-cafe-bazaar-v${APP_VER}.aab" \
+              "renoarman-cafe-bazaar-v${APP_VER}-release.apk" \
+              "renoarman-v${APP_VER}-installable.apk" \
+              > "SHA256SUMS.txt"
+            sha256sum -c "SHA256SUMS.txt"
+          )
           ls -lh release/github-assets/
 
       - name: Upload Website cPanel Release (.zip) workflow artifact
@@ -173,7 +279,7 @@ jobs:
           path: |
             release/github-assets/renoarman-web-release.zip
             release/github-assets/renoarman-web-release-v${{ steps.version.outputs.name }}.zip
-            release/github-assets/renoarman-v${{ steps.version.outputs.name }}-SHA256SUMS.txt
+            release/github-assets/SHA256SUMS.txt
 
       - name: Upload Google Play Bundle (.aab) workflow artifact
         uses: actions/upload-artifact@v4
@@ -182,7 +288,7 @@ jobs:
           retention-days: 90
           path: |
             release/github-assets/renoarman-google-play-v${{ steps.version.outputs.name }}.aab
-            release/github-assets/renoarman-v${{ steps.version.outputs.name }}-SHA256SUMS.txt
+            release/github-assets/SHA256SUMS.txt
 
       - name: Upload Cafe Bazaar Bundle & APKs (.aab + .apk) workflow artifact
         uses: actions/upload-artifact@v4
@@ -193,19 +299,20 @@ jobs:
             release/github-assets/renoarman-cafe-bazaar-v${{ steps.version.outputs.name }}.aab
             release/github-assets/renoarman-cafe-bazaar-v${{ steps.version.outputs.name }}-release.apk
             release/github-assets/renoarman-v${{ steps.version.outputs.name }}-installable.apk
-            release/github-assets/renoarman-v${{ steps.version.outputs.name }}-SHA256SUMS.txt
+            release/github-assets/SHA256SUMS.txt
 
-      - name: Publish or update GitHub Release with all Web & Android artifacts
+      - name: Publish or update GitHub Release with Web ZIP, signed Android .aab/.apk & SHA256SUMS.txt
         env:
           GH_TOKEN: ${{ github.token }}
           APP_VER: ${{ steps.version.outputs.name }}
           APP_CODE: ${{ steps.version.outputs.code }}
           TAG: ${{ steps.version.outputs.tag }}
           IS_SIGNED: ${{ steps.keystore.outputs.signed || 'false' }}
-          COMMIT_SHA: ${{ github.sha }}
+          TARGET_SHA: ${{ steps.commit_bump.outputs.sha || github.sha }}
         run: |
+          set -euo pipefail
           if [ "$IS_SIGNED" = "true" ]; then
-            SIGN_STATUS="Signed with repository upload keystore (store-ready for Google Play & Cafe Bazaar)"
+            SIGN_STATUS="Signed with repository upload keystore (verified with jarsigner — store-ready for Google Play & Cafe Bazaar)"
           else
             SIGN_STATUS="Unsigned store release (.aab / -release.apk) + ready-to-install QA APK (-installable.apk). Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in GitHub Secrets for signed store uploads."
           fi
@@ -216,7 +323,7 @@ jobs:
           - **Version Name:** \`${APP_VER}\`
           - **Android versionCode:** \`${APP_CODE}\`
           - **Package ID:** \`com.renoarman.store\`
-          - **Commit:** \`${COMMIT_SHA}\`
+          - **Commit:** \`${TARGET_SHA}\`
           - **Android Signing:** ${SIGN_STATUS}
 
           ### Downloadable Release Artifacts
@@ -227,16 +334,16 @@ jobs:
           | **Cafe Bazaar (AAB)** | \`renoarman-cafe-bazaar-${TAG}.aab\` | Upload to Cafe Bazaar Developer Panel (Pishkhan) |
           | **Cafe Bazaar (APK)** | \`renoarman-cafe-bazaar-${TAG}-release.apk\` | Alternative Cafe Bazaar release APK |
           | **Direct Android Test** | \`renoarman-${TAG}-installable.apk\` | Direct install on Android phones for QA |
-          | **Checksums** | \`renoarman-${TAG}-SHA256SUMS.txt\` | Verify SHA-256 integrity of every artifact |
+          | **Checksums** | \`SHA256SUMS.txt\` | Verify SHA-256 integrity of every artifact |
 
           ### cPanel (\`public_html\`) Upload Steps
           1. Download \`renoarman-web-release.zip\` from this release.
           2. Open **cPanel -> File Manager -> \`public_html\`**, upload and click **Extract**.
-          3. On first setup only: import \`database/schema.sql\` via **phpMyAdmin**, configure server env vars (\`RENOARMAN_DB_*\`, \`RENOARMAN_AUTH_SECRET\`), and remove \`database/\` from \`public_html\`.
+          3. On first setup only: import \`database/schema.sql\` via **phpMyAdmin**, configure server env vars (\`DB_HOST\`, \`DB_NAME\`, \`DB_USER\`, \`DB_PASS\`, \`APP_TOKEN_SECRET\`), and remove \`database/\` from \`public_html\`.
           4. Verify \`https://renoarman.ir/\`, \`https://renoarman.ir/admin\`, \`/api/parts/list.php\`, and \`/.well-known/assetlinks.json\`.
 
-          ### Cafe Bazaar & Google Play Upload Steps
-          - **Google Play Console:** Upload \`renoarman-google-play-${TAG}.aab\` under **Release -> Production** (or Closed/Internal Testing) after ensuring \`versionCode\` (\`${APP_CODE}\`) is higher than the previous store release.
+          ### Google Play & Cafe Bazaar Upload Steps
+          - **Google Play Console:** Upload \`renoarman-google-play-${TAG}.aab\` (\`versionCode ${APP_CODE}\`) under **Release -> Production** (or Closed/Internal Testing).
           - **Cafe Bazaar Pishkhan:** Upload \`renoarman-cafe-bazaar-${TAG}.aab\` (or \`renoarman-cafe-bazaar-${TAG}-release.apk\`) under your app's **New Release** screen with matching \`com.renoarman.store\` signing key.
           EOF
 
@@ -245,6 +352,7 @@ jobs:
             gh release edit "$TAG" --title "Renoarman ${TAG} (Web + Google Play & Cafe Bazaar)" --notes-file /tmp/release-notes.md
           else
             gh release create "$TAG" release/github-assets/* \
+              --target "$TARGET_SHA" \
               --title "Renoarman ${TAG} (Web + Google Play & Cafe Bazaar)" \
               --notes-file /tmp/release-notes.md
           fi

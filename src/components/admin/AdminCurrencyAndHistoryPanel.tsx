@@ -316,14 +316,14 @@ export const AdminCurrencyAndHistoryPanel: React.FC<AdminCurrencyAndHistoryPanel
 
           <div className="rounded-xl bg-[#090C12] border border-slate-800 p-3 space-y-1.5">
             <label htmlFor="admin-rate-ttl" className="block font-bold text-slate-200">
-              {lang === 'fa' ? 'کش نرخ لحظه‌ای (ثانیه)' : 'Live Cache TTL (30–120s)'}
+              {lang === 'fa' ? 'کش نرخ لحظه‌ای (۶۰ تا ۱۲۰ ثانیه)' : 'Live Cache TTL (60–120s)'}
             </label>
             <input
               id="admin-rate-ttl"
               data-testid="admin-rate-ttl-input"
               type="number"
-              min={30}
-              max={300}
+              min={60}
+              max={120}
               step={1}
               dir="ltr"
               value={cacheTtlDraft}

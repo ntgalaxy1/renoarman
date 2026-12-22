@@ -86,7 +86,7 @@ function writeReleaseArtifactsMetadata({ appId, versionName, versionCode }) {
     `| Direct Phone Test | \`renoarman-${tag}-installable.apk\` | Direct Android QA install APK from GitHub Release |`,
     `| Android Studio Project | \`${androidZipName}\` | Synced Capacitor Android project archive |`,
     `| GitHub Repo Bundle | \`${githubZipName}\` | Clean repository archive for \`renoarman\` |`,
-    `| Integrity Checksums | \`renoarman-${tag}-SHA256SUMS.txt\` | SHA-256 verification file |`,
+    `| Integrity Checksums | \`SHA256SUMS.txt\` | SHA-256 verification file for all release artifacts |`,
     '',
     '## cPanel (`public_html`) Upload Steps',
     `1. Upload \`${webZipName}\` to **cPanel -> File Manager -> \`public_html\`** and click **Extract**.`,
@@ -146,6 +146,18 @@ function auditAndroidAndSecrets() {
     errors.push(
       `versionName mismatch: package.json=${pkgJson.version}, Gradle=${gradleVersionName}, TWA=${twaConfig.appVersionName}`,
     );
+  }
+  const releaseMetaPath = path.join(ROOT_DIR, 'src/config/releaseMeta.ts');
+  if (fs.existsSync(releaseMetaPath)) {
+    const releaseMetaText = fs.readFileSync(releaseMetaPath, 'utf8');
+    if (
+      !releaseMetaText.includes(`RELEASE_VERSION_NAME = '${gradleVersionName}'`) ||
+      !releaseMetaText.includes(`RELEASE_VERSION_CODE = ${gradleVersionCode};`)
+    ) {
+      errors.push(
+        `src/config/releaseMeta.ts out of sync with v${gradleVersionName} (${gradleVersionCode})`,
+      );
+    }
   }
   if (!gradleText.includes('googlePlay') || !gradleText.includes('cafeBazaar')) {
     errors.push('android/app/build.gradle must define both googlePlay and cafeBazaar product flavors');
@@ -255,6 +267,10 @@ function main() {
     skipBuild ? 'node scripts/package-web-release.mjs --skip-build' : 'npm run release:web',
   );
   runStep('Capacitor Android Sync (npx cap sync android)', 'npx cap sync android');
+  fs.rmSync(path.join(ROOT_DIR, 'android/app/src/main/assets/public/downloads'), {
+    recursive: true,
+    force: true,
+  });
   runStep(
     'Android Release Project .zip (npm run release:android:zip)',
     'node scripts/package-android-release.mjs --skip-sync',

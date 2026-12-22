@@ -21,6 +21,8 @@ export interface CurrencyRates {
   pricingNote: LocalizedText;
   updatedBy: string;
   updatedAt: string;
+  version?: string;
+  hash?: string;
 }
 
 export interface PartPriceHistoryRecord {

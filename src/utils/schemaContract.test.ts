@@ -572,9 +572,15 @@ test('admin Username+Password authentication enforces password_verify, HttpOnly 
   assert.ok(!dbPhp.includes('REGEXP_REPLACE('), 'db.php must not use MySQL 8-only REGEXP_REPLACE');
 
   // Admin panel displays ONLY Android app download (zero GitHub/cPanel web upload ZIP links inside /admin)
+  const pkgJson = JSON.parse(readRepoFile('package.json')) as { version: string };
+  const releaseMetaTs = readRepoFile('src/config/releaseMeta.ts');
   assert.ok(!adminDashTsx.includes('renoarman-github.zip'), 'AdminDashboard must not show GitHub upload ZIP link');
   assert.ok(!adminDashTsx.includes('renoarman-web-release.zip'), 'AdminDashboard must not show cPanel web ZIP link');
-  assert.ok(adminDashTsx.includes('renoarman-android-v10.0.1.zip'), 'AdminDashboard must keep Android app download link');
+  assert.ok(
+    adminDashTsx.includes('ANDROID_ARCHIVE_FILENAME') &&
+      releaseMetaTs.includes(`RELEASE_VERSION_NAME = '${pkgJson.version}'`),
+    'AdminDashboard must keep synchronized Android app download link',
+  );
 });
 
 test('vehicles and categories temporary disable toggles cascade cleanly across SQL queries, admin UI, and cart checkout guards', () => {
@@ -627,3 +633,56 @@ test('vehicles and categories temporary disable toggles cascade cleanly across S
   assert.ok(cartDrawerTsx.includes('cart-unavailable-banner'));
   assert.ok(cartDrawerTsx.includes('evaluateCartAvailability'));
 });
+
+test('ultra-light live exchange-rate transport enforces ETag/304, Brotli/Gzip, Data-Saver pause, and zero catalog re-fetch', () => {
+  const ratesServicePhp = readRepoFile('public/api/rates_service.php');
+  const ratesPhp = readRepoFile('public/api/rates.php');
+  const ratesSavePhp = readRepoFile('public/api/admin/rates/save.php');
+  const htaccess = readRepoFile('public/.htaccess');
+  const viteConfig = readRepoFile('vite.config.ts');
+  const apiServiceTs = readRepoFile('src/services/apiService.ts');
+  const appTsx = readRepoFile('src/App.tsx');
+  const catalogSectionTsx = readRepoFile('src/components/CatalogSection.tsx');
+  const adminCurrencyTsx = readRepoFile('src/components/admin/AdminCurrencyAndHistoryPanel.tsx');
+
+  // Compact public payload + strong hash/version on backend
+  assert.ok(ratesServicePhp.includes('function computeRatesVersionHash'));
+  assert.ok(ratesServicePhp.includes('function buildCompactPublicRatesPayload'));
+  assert.ok(ratesPhp.includes('buildCompactPublicRatesPayload'));
+  assert.ok(ratesPhp.includes('ETag:'));
+  assert.ok(ratesPhp.includes('HTTP_IF_NONE_MATCH'));
+  assert.ok(ratesPhp.includes('304'));
+  assert.ok(ratesPhp.includes('stale-while-revalidate='));
+  assert.ok(ratesPhp.includes('Vary: Accept-Encoding'));
+  assert.ok(ratesPhp.includes('gzencode('));
+  assert.ok(ratesSavePhp.includes('Cache-Control: no-store'));
+
+  // Compression + forced HTTPS preserved in .htaccess
+  assert.ok(htaccess.includes('mod_brotli.c'));
+  assert.ok(htaccess.includes('mod_deflate.c'));
+  assert.ok(htaccess.includes('RewriteCond %{HTTPS} !=on'));
+
+  // Dev preview middleware mirrors compact payload + ETag/304
+  assert.ok(viteConfig.includes('stale-while-revalidate='));
+  assert.ok(viteConfig.includes('if-none-match'));
+  assert.ok(viteConfig.includes('res.statusCode = 304'));
+
+  // Client timestamped + ETag localStorage cache & conditional 304 support
+  assert.ok(apiServiceTs.includes('readCachedCurrencyRatesEnvelope'));
+  assert.ok(apiServiceTs.includes('writeCachedCurrencyRatesEnvelope'));
+  assert.ok(apiServiceTs.includes('If-None-Match'));
+  assert.ok(apiServiceTs.includes('response.status === 304'));
+  assert.ok(apiServiceTs.includes('parseCompactRatesResponse'));
+
+  // Data-Saver & visibility-aware adaptive polling decoupled from catalog re-fetches
+  assert.ok(appTsx.includes('readCachedCurrencyRatesEnvelope'));
+  assert.ok(appTsx.includes('isDataSaverActive'));
+  assert.ok(appTsx.includes('shouldAutoFetchRates'));
+  assert.ok(appTsx.includes('computeNextPollDelayMs'));
+  assert.ok(appTsx.includes('visibilitychange'));
+
+  // Single manual refresh rate button in storefront switcher & /admin
+  assert.ok(catalogSectionTsx.includes('data-testid="refresh-live-rates-btn"'));
+  assert.ok(adminCurrencyTsx.includes('admin-refresh-live-rates-btn'));
+});
+

@@ -188,7 +188,7 @@ function getLiveExchangeRates(PDO $pdo, bool $forceRefresh = false, bool $isAdmi
 {
     $dbRates = getCurrencySettings($pdo);
     $rateMode = ($dbRates['rate_mode'] ?? 'live') === 'manual' ? 'manual' : 'live';
-    $ttl = max(30, min(120, (int) ($dbRates['cache_ttl_seconds'] ?? 60)));
+    $ttl = max(30, min(120, (int) ($dbRates['cache_ttl_seconds'] ?? 90)));
 
     if ($rateMode === 'manual') {
         $usdToIrt = round(max(1000.0, (float) $dbRates['usd_to_irt']), 2);
@@ -196,7 +196,7 @@ function getLiveExchangeRates(PDO $pdo, bool $forceRefresh = false, bool $isAdmi
         $tryToIrt = round($usdToIrt / $usdToTry, 2);
         $irtToIrr = max(1, (int) ($dbRates['irt_to_irr'] ?? 10));
 
-        return [
+        $manualResult = [
             'base_currency' => $dbRates['base_currency'],
             'rate_mode' => 'manual',
             'usd_to_irt' => $usdToIrt,
@@ -214,6 +214,10 @@ function getLiveExchangeRates(PDO $pdo, bool $forceRefresh = false, bool $isAdmi
             'updated_by' => (string) ($dbRates['updated_by'] ?? 'admin'),
             'updated_at' => (string) ($dbRates['updated_at'] ?? gmdate('c')),
         ];
+        $hash = computeRatesVersionHash($manualResult);
+        $manualResult['version'] = $hash;
+        $manualResult['hash'] = $hash;
+        return $manualResult;
     }
 
     $cachePath = getLiveRatesCachePath();
@@ -241,6 +245,9 @@ function getLiveExchangeRates(PDO $pdo, bool $forceRefresh = false, bool $isAdmi
     ) {
         $cachedPayload['cached'] = true;
         unset($cachedPayload['fetched_unix'], $cachedPayload['db_updated_at']);
+        $hash = computeRatesVersionHash($cachedPayload);
+        $cachedPayload['version'] = $hash;
+        $cachedPayload['hash'] = $hash;
         return $cachedPayload;
     }
 
@@ -259,7 +266,7 @@ function getLiveExchangeRates(PDO $pdo, bool $forceRefresh = false, bool $isAdmi
         ? ('live:' . $external['source'])
         : 'mysql_fallback';
 
-    // Persist refreshed live values asynchronously/cleanly back to currency_settings when live feed succeeded
+    // Persist refreshed live values cleanly back to currency_settings when live feed succeeded
     if ($external['source'] !== '') {
         try {
             $syncStmt = $pdo->prepare(
@@ -300,6 +307,9 @@ function getLiveExchangeRates(PDO $pdo, bool $forceRefresh = false, bool $isAdmi
         'updated_by' => (string) ($dbRates['updated_by'] ?? 'system'),
         'updated_at' => (string) ($dbRates['updated_at'] ?? $fetchedAtIso),
     ];
+    $hash = computeRatesVersionHash($result);
+    $result['version'] = $hash;
+    $result['hash'] = $hash;
 
     $toCache = $result;
     $toCache['fetched_unix'] = $now;
@@ -307,6 +317,68 @@ function getLiveExchangeRates(PDO $pdo, bool $forceRefresh = false, bool $isAdmi
     @file_put_contents($cachePath, (string) json_encode($toCache, JSON_UNESCAPED_UNICODE), LOCK_EX);
 
     return $result;
+}
+
+/**
+ * Computes a short deterministic version hash over the effective FX rate tuple
+ * so HTTP ETag / If-None-Match (304 Not Modified) only invalidates when rates change.
+ *
+ * @param array<string, mixed> $rates
+ */
+function computeRatesVersionHash(array $rates): string
+{
+    $material = implode('|', [
+        strtoupper((string) ($rates['base_currency'] ?? 'IRT')),
+        (string) ($rates['rate_mode'] ?? 'live'),
+        number_format((float) ($rates['usd_to_irt'] ?? 298000.0), 2, '.', ''),
+        number_format((float) ($rates['usd_to_try'] ?? 38.0), 4, '.', ''),
+        number_format((float) ($rates['try_to_irt'] ?? 7842.11), 2, '.', ''),
+        (string) max(1, (int) ($rates['irt_to_irr'] ?? 10)),
+        number_format((float) ($rates['margin_percent'] ?? 0.0), 2, '.', ''),
+        (string) ($rates['source'] ?? 'live_feed'),
+    ]);
+    return substr(hash('sha256', $material), 0, 16);
+}
+
+/**
+ * Builds the ultra-light public JSON payload (~300 bytes) for GET /api/rates.php
+ * containing only base, rates (USD, TRY, IRR, USD_TRY), mode, margin, ttl,
+ * updated_at, source, and version/hash.
+ *
+ * @param array<string, mixed> $rates
+ * @return array<string, mixed>
+ */
+function buildCompactPublicRatesPayload(array $rates): array
+{
+    $base = strtoupper((string) ($rates['base_currency'] ?? 'IRT'));
+    if ($base !== 'USD') {
+        $base = 'IRT';
+    }
+    $usdToIrt = round(max(1000.0, (float) ($rates['usd_to_irt'] ?? 298000.0)), 2);
+    $usdToTry = round(max(0.01, (float) ($rates['usd_to_try'] ?? 38.0)), 4);
+    $tryToIrt = round(max(1.0, (float) ($rates['try_to_irt'] ?? ($usdToIrt / $usdToTry))), 2);
+    $irtToIrr = max(1, (int) ($rates['irt_to_irr'] ?? 10));
+    $ttl = max(60, min(120, (int) ($rates['cache_ttl_seconds'] ?? 90)));
+    $hash = (string) ($rates['version'] ?? computeRatesVersionHash($rates));
+    $updatedAt = (string) ($rates['fetched_at'] ?? ($rates['updated_at'] ?? gmdate('c')));
+
+    return [
+        'ok' => true,
+        'base' => $base,
+        'mode' => (($rates['rate_mode'] ?? 'live') === 'manual') ? 'manual' : 'live',
+        'rates' => [
+            'USD' => $usdToIrt,
+            'TRY' => $tryToIrt,
+            'IRR' => $irtToIrr,
+            'USD_TRY' => $usdToTry,
+        ],
+        'margin' => round((float) ($rates['margin_percent'] ?? 0.0), 2),
+        'ttl' => $ttl,
+        'updated_at' => $updatedAt,
+        'source' => (string) ($rates['source'] ?? 'live_feed'),
+        'version' => $hash,
+        'hash' => $hash,
+    ];
 }
 
 /**

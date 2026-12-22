@@ -80,6 +80,11 @@ import {
   sanitizeCurrencyRates,
 } from '../utils/currencyLogic';
 import {
+  CachedRatesEnvelope,
+  isRateCacheFresh,
+  parseCompactRatesResponse,
+} from '../utils/rateSyncPolicy';
+import {
   convertImageFileToWebpDataUrl,
   generateDarkStudioWebpDataUrl,
   MAX_ADMIN_UPLOAD_IMAGE_BYTES,
@@ -491,30 +496,93 @@ function readLocalLogs(): AdminLogRecord[] {
   return memoryFallbackLogs ? [...memoryFallbackLogs] : [];
 }
 
-function readLocalCurrencyRates(): CurrencyRates {
+let memoryFallbackRatesEnvelope: CachedRatesEnvelope | null = null;
+
+export function readCachedCurrencyRatesEnvelope(): CachedRatesEnvelope {
   try {
     const raw = localStorage.getItem(FALLBACK_STORAGE_KEYS.CURRENCY_RATES);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<CurrencyRates>;
-      const clean = sanitizeCurrencyRates(parsed);
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      // New timestamped envelope format: { rates, cachedAtMs, etag }
+      if (parsed && typeof parsed === 'object' && parsed.rates && typeof parsed.rates === 'object') {
+        const clean = sanitizeCurrencyRates(parsed.rates as Partial<CurrencyRates>);
+        const cachedAtMs =
+          typeof parsed.cachedAtMs === 'number' && Number.isFinite(parsed.cachedAtMs)
+            ? parsed.cachedAtMs
+            : null;
+        const etag = typeof parsed.etag === 'string' && parsed.etag.trim() ? parsed.etag.trim() : null;
+        const env: CachedRatesEnvelope = { rates: clean, cachedAtMs, etag };
+        memoryFallbackCurrencyRates = clean;
+        memoryFallbackRatesEnvelope = env;
+        return env;
+      }
+      // Backward-compatible migration for legacy flat CurrencyRates JSON
+      const clean = sanitizeCurrencyRates(parsed as Partial<CurrencyRates>);
+      const env: CachedRatesEnvelope = {
+        rates: clean,
+        cachedAtMs: null,
+        etag: clean.version ? `"fx-${clean.version}"` : null,
+      };
       memoryFallbackCurrencyRates = clean;
-      return clean;
+      memoryFallbackRatesEnvelope = env;
+      return env;
     }
   } catch {
     // fallback
   }
-  return memoryFallbackCurrencyRates ? sanitizeCurrencyRates(memoryFallbackCurrencyRates) : DEFAULT_CURRENCY_RATES;
+  if (memoryFallbackRatesEnvelope) {
+    return {
+      rates: sanitizeCurrencyRates(memoryFallbackRatesEnvelope.rates),
+      cachedAtMs: memoryFallbackRatesEnvelope.cachedAtMs,
+      etag: memoryFallbackRatesEnvelope.etag,
+    };
+  }
+  return {
+    rates: memoryFallbackCurrencyRates
+      ? sanitizeCurrencyRates(memoryFallbackCurrencyRates)
+      : DEFAULT_CURRENCY_RATES,
+    cachedAtMs: null,
+    etag: null,
+  };
+}
+
+function writeCachedCurrencyRatesEnvelope(
+  rates: CurrencyRates,
+  meta: { cachedAtMs?: number | null; etag?: string | null } = {},
+): CurrencyRates {
+  const clean = sanitizeCurrencyRates(rates);
+  const existing = memoryFallbackRatesEnvelope;
+  const cachedAtMs = meta.cachedAtMs !== undefined ? meta.cachedAtMs : Date.now();
+  const etag =
+    meta.etag !== undefined
+      ? meta.etag
+      : clean.version
+      ? `"fx-${clean.version}"`
+      : existing?.etag ?? null;
+  const envelope: CachedRatesEnvelope = {
+    rates: clean,
+    cachedAtMs,
+    etag,
+  };
+  memoryFallbackCurrencyRates = clean;
+  memoryFallbackRatesEnvelope = envelope;
+  try {
+    localStorage.setItem(FALLBACK_STORAGE_KEYS.CURRENCY_RATES, JSON.stringify(envelope));
+  } catch {
+    // ignore storage quota errors
+  }
+  return clean;
+}
+
+function readLocalCurrencyRates(): CurrencyRates {
+  return readCachedCurrencyRatesEnvelope().rates;
 }
 
 function writeLocalCurrencyRates(rates: CurrencyRates): CurrencyRates {
-  const clean = sanitizeCurrencyRates(rates);
-  memoryFallbackCurrencyRates = clean;
-  try {
-    localStorage.setItem(FALLBACK_STORAGE_KEYS.CURRENCY_RATES, JSON.stringify(clean));
-  } catch {
-    // ignore
-  }
-  return clean;
+  return writeCachedCurrencyRatesEnvelope(rates, {
+    cachedAtMs: Date.now(),
+    etag: rates.version ? `"fx-${rates.version}"` : null,
+  });
 }
 
 function readLocalPriceHistory(): PartPriceHistoryRecord[] {
@@ -4637,64 +4705,128 @@ export const apiService = {
   },
 
   /**
-   * GET /api/rates.php (with short-TTL server cache + optional ?refresh=1)
+   * GET /api/rates.php — Ultra-light live FX transport (~300 bytes) with:
+   *   - Instant zero-network return from localStorage when within TTL (`respectTtl`)
+   *   - Conditional `If-None-Match` -> HTTP 304 Not Modified (0 bytes body)
+   *   - Never triggers catalog, vehicle, category, or WebP asset refetches
+   */
+  async syncCurrencyRates(
+    options: { forceRefresh?: boolean; respectTtl?: boolean } = {}
+  ): Promise<{
+    rates: CurrencyRates;
+    notModified: boolean;
+    fromCache: boolean;
+    failed: boolean;
+  }> {
+    const envelope = readCachedCurrencyRatesEnvelope();
+    const forceRefresh = Boolean(options.forceRefresh);
+    const respectTtl = Boolean(options.respectTtl);
+
+    if (
+      !forceRefresh &&
+      respectTtl &&
+      isRateCacheFresh(envelope.cachedAtMs, envelope.rates.cacheTtlSeconds)
+    ) {
+      return {
+        rates: envelope.rates,
+        notModified: false,
+        fromCache: true,
+        failed: false,
+      };
+    }
+
+    const baseUrl = API_CONFIG.BASE_URL.replace(/\/+$/, '');
+    const url = `${baseUrl}/rates.php${forceRefresh ? '?refresh=1' : ''}`;
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (!forceRefresh && envelope.etag) {
+      headers['If-None-Match'] = envelope.etag;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+      });
+
+      if (response.status === 304) {
+        const nextEtag = response.headers.get('ETag') || envelope.etag;
+        const refreshed = writeCachedCurrencyRatesEnvelope(envelope.rates, {
+          cachedAtMs: Date.now(),
+          etag: nextEtag,
+        });
+        return {
+          rates: refreshed,
+          notModified: true,
+          fromCache: true,
+          failed: false,
+        };
+      }
+
+      if (response.ok) {
+        const json = await response.json();
+        const parsed = parseCompactRatesResponse(json, envelope.rates);
+        if (parsed) {
+          // Preserve manual preview override when running offline/without live PHP API
+          if (
+            !API_CONFIG.USE_LIVE_API &&
+            !forceRefresh &&
+            envelope.rates.rateMode === 'manual' &&
+            envelope.rates.updatedBy === 'admin@renoarman.com'
+          ) {
+            return {
+              rates: envelope.rates,
+              notModified: false,
+              fromCache: true,
+              failed: false,
+            };
+          }
+          const respEtag =
+            response.headers.get('ETag') ||
+            (parsed.version ? `"fx-${parsed.version}"` : null);
+          const saved = writeCachedCurrencyRatesEnvelope(parsed, {
+            cachedAtMs: Date.now(),
+            etag: respEtag,
+          });
+          return {
+            rates: saved,
+            notModified: false,
+            fromCache: false,
+            failed: false,
+          };
+        }
+      }
+      return {
+        rates: envelope.rates,
+        notModified: false,
+        fromCache: true,
+        failed: true,
+      };
+    } catch {
+      return {
+        rates: envelope.rates,
+        notModified: false,
+        fromCache: true,
+        failed: true,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
+  /**
+   * Backward-compatible helper returning the resolved CurrencyRates directly.
    */
   async getCurrencyRates(
-    lang: Language = 'fa',
-    options: { forceRefresh?: boolean } = {}
+    _lang: Language = 'fa',
+    options: { forceRefresh?: boolean; respectTtl?: boolean } = {}
   ): Promise<CurrencyRates> {
-    const refreshParam = options.forceRefresh ? '&refresh=1' : '';
-    const mapRawRates = (r: Record<string, unknown>): CurrencyRates => {
-      const noteObj = (r.pricing_note || {}) as Partial<LocalizedText>;
-      const usdToIrt = Number(r.usd_to_irt ?? DEFAULT_TOMAN_RATE);
-      const usdToTry = Number(r.usd_to_try ?? DEFAULT_TRY_RATE);
-      const tryToIrt = Number(r.try_to_irt ?? Number((usdToIrt / Math.max(0.01, usdToTry)).toFixed(2)));
-      return sanitizeCurrencyRates({
-        baseCurrency: r.base_currency === 'USD' ? 'USD' : 'IRT',
-        rateMode: r.rate_mode === 'manual' ? 'manual' : 'live',
-        usdToIrt,
-        usdToIrr: Number(r.usd_to_irr ?? usdToIrt * 10),
-        usdToTry,
-        tryToIrt,
-        tryToIrr: Number(r.try_to_irr ?? Number((tryToIrt * 10).toFixed(2))),
-        irtToIrr: Number(r.irt_to_irr ?? 10),
-        marginPercent: Number(r.margin_percent ?? 0),
-        cacheTtlSeconds: Number(r.cache_ttl_seconds ?? 60),
-        source: String(r.source ?? 'live_feed'),
-        cached: Boolean(r.cached),
-        fetchedAt: String(r.fetched_at ?? r.updated_at ?? new Date().toISOString()),
-        pricingNote: {
-          fa: String(noteObj.fa ?? DEFAULT_CURRENCY_RATES.pricingNote.fa),
-          tr: String(noteObj.tr ?? DEFAULT_CURRENCY_RATES.pricingNote.tr),
-          en: String(noteObj.en ?? DEFAULT_CURRENCY_RATES.pricingNote.en),
-        },
-        updatedBy: String(r.updated_by ?? 'system'),
-        updatedAt: String(r.updated_at ?? new Date().toISOString()),
-      });
-    };
-
-    // Always try `/api/rates.php` (served by PHP in cPanel production AND live Vite middleware in preview)
-    try {
-      const res = await requestJson<{
-        ok?: boolean;
-        success?: boolean;
-        rates?: Record<string, unknown>;
-      }>(`/rates.php?lang=${lang}${refreshParam}`, { method: 'GET' });
-      if ((res.ok || res.success) && res.rates) {
-        const mapped = mapRawRates(res.rates);
-        // If local admin manually saved rates in preview-only localStorage more recently than server default, keep local in non-live mode
-        if (!API_CONFIG.USE_LIVE_API && !options.forceRefresh) {
-          const local = readLocalCurrencyRates();
-          if (local.rateMode === 'manual' && local.updatedBy === 'admin@renoarman.com') {
-            return local;
-          }
-        }
-        return writeLocalCurrencyRates(mapped);
-      }
-    } catch {
-      // fall back cleanly to persisted local rates when offline
-    }
-    return readLocalCurrencyRates();
+    const result = await this.syncCurrencyRates(options);
+    return result.rates;
   },
 
   /**

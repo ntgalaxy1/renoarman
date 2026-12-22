@@ -28,7 +28,7 @@ function readAndroidVersionName() {
       text.match(/versionName\s+["']([^"']+)["']/);
     if (match) return match[1];
   }
-  return '10.0.1';
+  return '10.0.2';
 }
 
 const ANDROID_VERSION = readAndroidVersionName();
@@ -39,6 +39,7 @@ const EXCLUDED_DIRS = new Set([
   'build',
   '.idea',
   'captures',
+  'downloads',
   'node_modules',
   '.git',
 ]);
@@ -169,6 +170,12 @@ function main() {
     console.log('[release:android:zip] Syncing latest production build into Capacitor android/...');
     execSync('npx cap sync android', { stdio: 'inherit', cwd: ROOT_DIR });
   }
+
+  // Never embed downloadable release ZIPs inside Android web assets
+  fs.rmSync(path.join(ROOT_DIR, 'android/app/src/main/assets/public/downloads'), {
+    recursive: true,
+    force: true,
+  });
 
   const entries = [];
   collectAndroidFiles(path.join(ROOT_DIR, 'android'), 'android', entries);

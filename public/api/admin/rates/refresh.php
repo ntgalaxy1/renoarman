@@ -87,6 +87,7 @@ try {
 
     $fresh = getLiveExchangeRates($pdo, false, true);
 
+    header('Cache-Control: no-store');
     sendJson([
         'ok' => true,
         'success' => true,

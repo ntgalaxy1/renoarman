@@ -421,7 +421,11 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                         dir="ltr"
                         className="text-[10px] font-mono tabular-nums text-emerald-800 bg-emerald-100/70 rounded px-2 py-1 text-end"
                       >
-                        {lang === 'fa' ? 'نرخ تثبیت‌شده فاکتور: ' : 'Locked Checkout Rate: '}
+                        {lang === 'fa'
+                          ? 'نرخ تثبیت‌شده فاکتور: '
+                          : lang === 'tr'
+                          ? 'Kilitli Fatura Kuru: '
+                          : 'Locked Checkout Rate: '}
                         1 USD = {Math.round(confirmedOrder.exchangeRateIrt ?? currencyRates.usdToIrt).toLocaleString('en-US')} IRT · 1 TRY ={' '}
                         {Math.round(
                           confirmedOrder.exchangeRateTryIrt ??

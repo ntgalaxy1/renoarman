@@ -288,6 +288,8 @@ function main() {
     'api/admin/currency/save.php',
     'api/admin/parts/price-history.php',
     'api/admin/vehicles/save.php',
+    'api/admin/vehicles/toggle-active.php',
+    'api/admin/categories/toggle-active.php',
     'api/admin/media/auto-webp.php',
     'api/admin/media/webp_storage.php',
     'api/admin/visuals/generate.php',
@@ -301,6 +303,25 @@ function main() {
     process.exit(1);
   }
 
+  // Verify forced HTTPS rule in staged .htaccess
+  const htaccessText = fs.readFileSync(path.join(STAGING_DIR, '.htaccess'), 'utf8');
+  if (!htaccessText.includes('RewriteCond %{HTTPS} !=on') || !htaccessText.includes('https://%{HTTP_HOST}')) {
+    console.error('[release:web] ERROR: Staged .htaccess is missing forced HTTPS redirect rule.');
+    process.exit(1);
+  }
+
+  // Verify immutable footer attribution exists in staged production bundle
+  const stagedJsFiles = walkFiles(path.join(STAGING_DIR, 'assets')).filter((f) =>
+    f.rel.endsWith('.js'),
+  );
+  const hasFooterCredit = stagedJsFiles.some((f) =>
+    fs.readFileSync(f.fullPath, 'utf8').includes('Powered by Naser Tavakkoli . @ntgalaxy'),
+  );
+  if (!hasFooterCredit) {
+    console.error('[release:web] ERROR: Missing immutable footer attribution in staged production bundle.');
+    process.exit(1);
+  }
+
   const stagedEntries = walkFiles(STAGING_DIR).sort((a, b) => a.rel.localeCompare(b.rel));
   createZipArchive(stagedEntries, ZIP_PATH);
 
@@ -309,6 +330,7 @@ function main() {
   console.log(`\n[release:web] SUCCESS: Created ${path.relative(ROOT_DIR, ZIP_PATH)}`);
   console.log(`[release:web] Files packaged: ${stagedEntries.length}`);
   console.log(`[release:web] Referenced assets verified: ${referencedAssets.size} (0 broken)`);
+  console.log(`[release:web] Forced HTTPS (.htaccess) & immutable footer credit verified`);
   console.log(`[release:web] Archive size: ${zipKB} KB (ready for cPanel public_html upload)`);
 }
 

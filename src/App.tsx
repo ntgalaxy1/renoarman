@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AdminLogRecord,
   AdminPagination,
@@ -43,10 +43,15 @@ import {
   upsertSparePart,
 } from './utils/storeLogic';
 import {
-  DEFAULT_CURRENCY_RATES,
   getDefaultCurrencyForLanguage,
   isValidCurrencyCode,
 } from './utils/currencyLogic';
+import {
+  computeNextPollDelayMs,
+  isDataSaverActive,
+  NetworkConnectionLike,
+  shouldAutoFetchRates,
+} from './utils/rateSyncPolicy';
 import {
   evaluateCartAvailability,
   getActiveStorefrontCategories,
@@ -66,6 +71,7 @@ import {
   API_CONFIG,
   apiService,
   getAdminAuthToken,
+  readCachedCurrencyRatesEnvelope,
   readLocalCategories,
   readLocalVehicles,
   readStoredCatalog,
@@ -181,7 +187,16 @@ export default function App() {
     }
   }, []);
 
-  const [currencyRates, setCurrencyRates] = useState<CurrencyRates>(DEFAULT_CURRENCY_RATES);
+  // Cold-start immediately from persisted localStorage rate snapshot (0 extra network calls until TTL expires)
+  const [currencyRates, setCurrencyRates] = useState<CurrencyRates>(
+    () => readCachedCurrencyRatesEnvelope().rates,
+  );
+  const consecutiveRateErrorsRef = useRef<number>(0);
+  const [isDataSaver, setIsDataSaver] = useState<boolean>(() => {
+    if (typeof navigator === 'undefined') return false;
+    const nav = navigator as Navigator & { connection?: NetworkConnectionLike };
+    return isDataSaverActive(nav.connection);
+  });
 
   // Persistent Live Catalog, Dynamic Vehicles, Categories & Admin State
   const [catalog, setCatalog] = useState<SparePart[]>(() => readStoredCatalog());
@@ -267,7 +282,7 @@ export default function App() {
 
   const [isRefreshingRates, setIsRefreshingRates] = useState<boolean>(false);
 
-  // Sync live public categories, vehicles & official exchange rates for storefront
+  // Sync live public categories & vehicles for storefront (strictly decoupled from FX rate ticks)
   useEffect(() => {
     let active = true;
     if (!API_CONFIG.USE_LIVE_API) {
@@ -276,9 +291,6 @@ export default function App() {
       setCategories(readLocalCategories());
       setVehicles(readLocalVehicles());
       setCatalog(readStoredCatalog());
-      apiService.getCurrencyRates(lang).then((rates) => {
-        if (active) setCurrencyRates(rates);
-      });
       return () => {
         active = false;
       };
@@ -287,8 +299,7 @@ export default function App() {
     Promise.all([
       apiService.listPublicCategories(lang),
       apiService.listPublicVehicles(lang),
-      apiService.getCurrencyRates(lang),
-    ]).then(([catList, vehList, rates]) => {
+    ]).then(([catList, vehList]) => {
       if (!active) return;
       if (appRoute === 'storefront') {
         const activeCatIds = new Set(catList.map((c) => c.id));
@@ -306,42 +317,138 @@ export default function App() {
           return [...vehList, ...inactivePrev];
         });
       }
-      setCurrencyRates(rates);
     });
     return () => {
       active = false;
     };
   }, [lang, appRoute]);
 
-  // Automatic real-time exchange-rate refresh interval (respects short cache TTL, pauses when tab is hidden)
+  // Track browser Data-Saver / constrained connection changes dynamically
+  useEffect(() => {
+    if (typeof navigator === 'undefined') return;
+    const nav = navigator as Navigator & {
+      connection?: NetworkConnectionLike & {
+        addEventListener?: (type: string, listener: () => void) => void;
+        removeEventListener?: (type: string, listener: () => void) => void;
+      };
+    };
+    const conn = nav.connection;
+    if (!conn || typeof conn.addEventListener !== 'function') return;
+    const onConnChange = () => {
+      setIsDataSaver(isDataSaverActive(conn));
+    };
+    conn.addEventListener('change', onConnChange);
+    return () => {
+      conn.removeEventListener?.('change', onConnChange);
+    };
+  }, []);
+
+  // Data-Saver Smart Live Rate Sync:
+  // - Never refetches parts/vehicles/categories/WebP images
+  // - Cold start renders instantly from localStorage; only calls /api/rates.php if TTL expired
+  // - Pauses automatically when document.hidden or navigator.connection.saveData is enabled
+  // - Uses adaptive 120–180s polling with exponential backoff on errors
+  // - Resumes on visibilitychange / online ONLY if local cache TTL expired
   useEffect(() => {
     if (!isOnline) return;
-    const ttlMs = Math.max(30, Math.min(300, currencyRates.cacheTtlSeconds || 60)) * 1000;
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      apiService
-        .getCurrencyRates(lang)
-        .then((rates) => {
-          setCurrencyRates(rates);
-        })
-        .catch(() => {
-          // keep current live rate snapshot silently on transient network hiccup
-        });
-    }, ttlMs);
-    return () => {
-      window.clearInterval(timer);
+    let active = true;
+    let timerId: number | null = null;
+
+    const clearTimer = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
     };
-  }, [lang, isOnline, currencyRates.cacheTtlSeconds]);
+
+    const runSmartRateCheck = async () => {
+      if (!active) return;
+      const env = readCachedCurrencyRatesEnvelope();
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      if (
+        !shouldAutoFetchRates({
+          isOnline,
+          isDocumentHidden: hidden,
+          saveData: isDataSaver,
+          manualPaused: false,
+          cachedAtMs: env.cachedAtMs,
+          ttlSeconds: env.rates.cacheTtlSeconds,
+        })
+      ) {
+        scheduleNext();
+        return;
+      }
+
+      const result = await apiService.syncCurrencyRates({
+        forceRefresh: false,
+        respectTtl: true,
+      });
+      if (!active) return;
+
+      if (result.failed) {
+        consecutiveRateErrorsRef.current = Math.min(6, consecutiveRateErrorsRef.current + 1);
+      } else {
+        consecutiveRateErrorsRef.current = 0;
+        if (!result.notModified) {
+          setCurrencyRates(result.rates);
+        }
+      }
+      scheduleNext(result.rates.cacheTtlSeconds);
+    };
+
+    const scheduleNext = (ttlOverride?: number) => {
+      clearTimer();
+      if (!active) return;
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      if (hidden) return;
+      const delayMs = computeNextPollDelayMs({
+        ttlSeconds: ttlOverride ?? currencyRates.cacheTtlSeconds,
+        consecutiveErrors: consecutiveRateErrorsRef.current,
+        saveData: isDataSaver,
+        manualPaused: false,
+      });
+      if (delayMs === null) return;
+      timerId = window.setTimeout(() => {
+        void runSmartRateCheck();
+      }, delayMs);
+    };
+
+    // Cold-start check: skips network entirely if localStorage cache is still fresh
+    void runSmartRateCheck();
+
+    const handleVisibilityOrOnline = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        clearTimer();
+        return;
+      }
+      void runSmartRateCheck();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrOnline);
+    window.addEventListener('online', handleVisibilityOrOnline);
+    return () => {
+      active = false;
+      clearTimer();
+      document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
+      window.removeEventListener('online', handleVisibilityOrOnline);
+    };
+  }, [isOnline, isDataSaver, currencyRates.cacheTtlSeconds]);
 
   const handleRefreshStorefrontRates = useCallback(async () => {
     setIsRefreshingRates(true);
     try {
-      const fresh = await apiService.getCurrencyRates(lang, { forceRefresh: true });
-      setCurrencyRates(fresh);
+      const result = await apiService.syncCurrencyRates({
+        forceRefresh: true,
+        respectTtl: false,
+      });
+      if (!result.failed) {
+        consecutiveRateErrorsRef.current = 0;
+      }
+      setCurrencyRates(result.rates);
     } finally {
       setIsRefreshingRates(false);
     }
-  }, [lang]);
+  }, []);
 
   // Check server-side admin session cookie & first-run setup status on /admin
   useEffect(() => {

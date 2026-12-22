@@ -23,7 +23,7 @@ function readVersionName() {
       text.match(/versionName\s+["']([^"']+)["']/);
     if (m) return m[1];
   }
-  return '10.0.1';
+  return '10.0.2';
 }
 
 function findFirst(dir, ext) {
@@ -39,6 +39,10 @@ function main() {
   console.log(`\n[android:auto] Starting automated Web + Android v${version} build...`);
 
   execSync('npm run release:all', { stdio: 'inherit', cwd: ROOT_DIR });
+  fs.rmSync(path.join(ANDROID_DIR, 'app/src/main/assets/public/downloads'), {
+    recursive: true,
+    force: true,
+  });
 
   const isWin = process.platform === 'win32';
   const gradleCmd = isWin

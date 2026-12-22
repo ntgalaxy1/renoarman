@@ -309,22 +309,22 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
               disabled={isRefreshingRates}
               title={
                 lang === 'fa'
-                  ? 'بروزرسانی لحظه‌ای نرخ ارز'
+                  ? 'بروزرسانی لحظه‌ای نرخ ارز (بدون بارگذاری مجدد کاتالوگ)'
                   : lang === 'tr'
                   ? 'Canlı döviz kurunu yenile'
-                  : 'Refresh live exchange rates'
+                  : 'Refresh live exchange rate'
               }
               aria-label={
                 lang === 'fa'
-                  ? 'بروزرسانی لحظه‌ای نرخ ارز'
+                  ? 'بروزرسانی نرخ ارز'
                   : lang === 'tr'
-                  ? 'Canlı döviz kurunu yenile'
-                  : 'Refresh live exchange rates'
+                  ? 'Kuru yenile'
+                  : 'Refresh rate'
               }
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0D0D0D] border border-[#F7C300]/35 text-[10px] font-bold text-[#F7C300] hover:bg-[#F7C300] hover:text-[#0D0D0D] transition-colors disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0D0D0D] border border-[#F7C300]/35 text-[10px] font-bold text-[#F7C300] hover:bg-[#F7C300] hover:text-[#0D0D0D] transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               <RefreshCw className={`w-3 h-3 ${isRefreshingRates ? 'animate-spin' : ''}`} />
-              <span>{lang === 'fa' ? 'بروزرسانی نرخ' : lang === 'tr' ? 'Kuru Yenile' : 'Live Rate'}</span>
+              <span>{lang === 'fa' ? 'بروزرسانی نرخ' : lang === 'tr' ? 'Kuru Yenile' : 'Refresh rate'}</span>
             </button>
           )}
         </div>
